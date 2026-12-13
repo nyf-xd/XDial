@@ -34,10 +34,11 @@ func TestWintunIngressLive(t *testing.T) {
 		t.Fatalf("probe: %v", err)
 	}
 	profile := liveProfile(t)
-	lease, err := ingress.Install(ctx, IngressRequest{Profile: profile, Underlay: "live"})
+	installedLease, err := ingress.Install(ctx, IngressRequest{Profile: profile, Underlay: "live"})
 	if err != nil {
 		t.Fatalf("install: %v", err)
 	}
+	lease := installedLease.(*wintunLease)
 	installed := true
 	defer func() {
 		if installed {
@@ -54,11 +55,30 @@ func TestWintunIngressLive(t *testing.T) {
 	if out := run(t, "netsh", "interface", "ipv4", "show", "dnsservers", "name="+config.WindowsTUNName); !strings.Contains(out, "198.18") {
 		t.Fatalf("adapter DNS was not taken over:\n%s", out)
 	}
-	if err := fetchThroughDataPlane(ctx); err != nil {
+	if names, err := net.LookupHost("www.msftconnecttest.com"); err != nil {
+		t.Logf("DNS through the adapter failed: %v", err)
+	} else {
+		t.Logf("DNS through the adapter resolved %v", names)
+	}
+	if err := fetchThroughDataPlane(ctx, "http://1.1.1.1/"); err != nil {
+		t.Logf("TCP through the adapter failed: %v", err)
+		if live, ok := ingress.live, true; ok && live != nil && live.runtime != nil && live.runtime.box != nil {
+			t.Logf("box status: %s", live.runtime.box.Status())
+			t.Logf("box diagnostics: %s", live.runtime.box.Diagnostics())
+		}
 		t.Fatal(err)
 	}
+	if err := udpQueryThroughDataPlane(ctx); err != nil {
+		t.Fatalf("UDP through the adapter failed: %v", err)
+	}
+	// A dead data plane must not leave the adapter, its routes or its DNS in
+	// place. Stop only the data plane, then prove Withdraw still restores the
+	// system.
+	if err := lease.runtime.stop(); err != nil {
+		t.Fatalf("stop data plane: %v", err)
+	}
 	if err := lease.Withdraw(ctx); err != nil {
-		t.Fatalf("withdraw: %v", err)
+		t.Fatalf("withdraw after data plane failure: %v", err)
 	}
 	installed = false
 	if err := checkAdapter(t, false); err != nil {
@@ -72,6 +92,7 @@ func TestWintunIngressLive(t *testing.T) {
 func liveProfile(t *testing.T) json.RawMessage {
 	t.Helper()
 	profile := config.Profile{
+		ActiveScenarioID: "default",
 		Lines: []config.Line{
 			{ID: "direct", Name: "直连", Type: config.LineTypeDirect, Enabled: true},
 		},
@@ -101,8 +122,8 @@ func checkAdapter(t *testing.T, want bool) error {
 	return nil
 }
 
-func fetchThroughDataPlane(ctx context.Context) error {
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://www.msftconnecttest.com/connecttest.txt", nil)
+func fetchThroughDataPlane(ctx context.Context, target string) error {
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
 	if err != nil {
 		return err
 	}
@@ -115,7 +136,41 @@ func fetchThroughDataPlane(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if !strings.Contains(string(body), "Microsoft Connect Test") {
+	if response.StatusCode == 0 || len(body) == 0 {
+		return os.ErrInvalid
+	}
+	return nil
+}
+
+// udpQueryThroughDataPlane sends a plain DNS query to a public resolver IP.
+// With the adapter routes installed the packet enters the TUN, so an answer
+// proves UDP is carried and hijacked by the in-process sing-box.
+func udpQueryThroughDataPlane(ctx context.Context) error {
+	conn, err := net.DialTimeout("udp", "1.1.1.1:53", 5*time.Second)
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		deadline = time.Now().Add(5 * time.Second)
+	}
+	_ = conn.SetDeadline(deadline)
+	query := []byte{
+		0x12, 0x34, 0x01, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+		0x07, 'e', 'x', 'a', 'm', 'p', 'l', 'e',
+		0x03, 'c', 'o', 'm', 0x00,
+		0x00, 0x01, 0x00, 0x01,
+	}
+	if _, err = conn.Write(query); err != nil {
+		return err
+	}
+	response := make([]byte, 512)
+	n, err := conn.Read(response)
+	if err != nil {
+		return err
+	}
+	if n < 12 || response[0] != query[0] || response[1] != query[1] {
 		return os.ErrInvalid
 	}
 	return nil

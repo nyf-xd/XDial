@@ -4,6 +4,32 @@
 
 ---
 
+## 2026-12-14（Wintun 无凭据实机验收）
+
+**做了什么**
+- 实机链路跑通（管理员会话，tkpd2026）：`TestWintunIngressLive` 起 `XDial` 网卡 → 校验路由与适配器 DNS → 域名解析 → HTTP(TCP) → 直发 DNS(UDP 53) → 停数据面后 `Withdraw` 仍能删网卡并清路由；`TestWintunSplitLive` 用本机假 Shadowsocks(none) 端点证明：场景一「域名→代理线、1.1.1.1/32→直连」、切换场景后「域名→直连、IP→代理线」都成立。
+- 三个真 bug（实机才暴露）：
+  1. sing-box 在 Windows 需要入口提供默认 Underlay 接口（`platform: default interface not set`），补 `SetDefaultInterface` + `SetUnderlayInterfaceBinding`。
+  2. `IP_UNICAST_IF` 的接口索引必须是网络字节序，写反导致所有出站拨号失败、DNS 看似正常而 TCP 全 EOF。
+  3. `CommitSwitch` 退役的旧租约被 `Withdraw` 时会误删新数据面正在用的网卡，补「退役租约 Withdraw 空操作」。
+- 新增/修改：`core/libbox/platform_socket_bind_windows.go`（Windows 出站绑定）、`core/libbox/platform_socket_bind_other.go`（排除 windows）、`core/windowsservice/wintun_windows.go`（默认接口、修复点）、`wintun_windows_test.go`、`wintun_split_windows_test.go`。
+
+**证据（日志原文）**
+- `live.log`：`DNS through the adapter resolved [...]`、`PASS TestWintunIngressLive`。
+- `split.log`：`manual scenario: domain -> proxy line OK` / `IP -> direct line OK`；`switched scenario: domain -> direct line OK` / `IP -> proxy line OK`；`PASS`。
+- 断开后 `Get-NetAdapter -Name XDial` 为空，`netsh` 无 XDial 路由。
+
+**未验 / 风险**
+- AnyConnect 真实拨号、公司内网域名解析：等凭据，单列待验。
+- 自动选场景（SSID/地区）未实现；本轮验的是手动场景 + 切换提交路径。
+- 回环目标不可达（出站绑定到物理网卡）：本机测试端点改用 Underlay 地址；若有走 127.0.0.1 的内部服务需单独排除。
+- 切换是数据面热重启，提交瞬间有短暂断流。
+
+**下一步**
+- 接 AnyConnect（`libbox.Start` 带凭证）与企业 DNS；WFP 用户态支线、WinDivert PoC 并行开工。
+
+---
+
 ## 2026-12-14（Wintun 入口骨架）
 
 **做了什么**

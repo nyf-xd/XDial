@@ -208,6 +208,10 @@ func (w *WintunIngress) start(ctx context.Context, req IngressRequest) (*wintunR
 	}
 	instance := libbox.New(discardCallback{})
 	instance.SetTunOpener(wintunOpener)
+	if err = prepareUnderlay(instance); err != nil {
+		_ = instance.Stop()
+		return nil, err
+	}
 	if err = instance.StartStandalone(string(plan.config)); err != nil {
 		_ = instance.Stop()
 		return nil, fmt.Errorf("windows data plane failed to start: %w", err)
@@ -260,7 +264,9 @@ func (l *wintunLease) replaceRuntime(next *wintunRuntime) {
 // running while the adapter is removed, then restores the system to the state
 // before Install: no XDial adapter, no XDial routes, flushed resolver cache.
 func (l *wintunLease) Withdraw(ctx context.Context) error {
-	if l == nil {
+	if l == nil || l.closed() {
+		// A lease retired by CommitSwitch no longer owns the adapter; the
+		// committed candidate does. Cleanup here would delete it under traffic.
 		return nil
 	}
 	l.once.Do(func() {
@@ -362,6 +368,53 @@ func waitAdapterGone(ctx context.Context, name string) error {
 		case <-time.After(wintunPollDelay):
 		}
 	}
+}
+
+// prepareUnderlay feeds sing-box the interface facts it cannot read itself on
+// Windows: XDial's platform seam replaces sing-box's own network monitor, so
+// the default interface must come from the OS routing table before start.
+// Binding outbound sockets keeps the data plane out of its own adapter.
+func prepareUnderlay(instance *libbox.Libbox) error {
+	name, index, err := underlayInterface()
+	if err != nil {
+		return err
+	}
+	instance.SetDefaultInterface(name, index)
+	instance.SetUnderlayInterfaceBinding(true)
+	return nil
+}
+
+// underlayInterface picks the interface the OS routes public traffic through
+// and never returns the adapter this ingress owns. The exclusion only matters
+// during a switch, when XDial's own routes are still installed.
+func underlayInterface() (string, int, error) {
+	var index uint32
+	destination := &windows.SockaddrInet4{Addr: [4]byte{8, 8, 8, 8}}
+	if err := windows.GetBestInterfaceEx(destination, &index); err == nil {
+		if device, lookupErr := net.InterfaceByIndex(int(index)); lookupErr == nil && device.Name != config.WindowsTUNName {
+			return device.Name, device.Index, nil
+		}
+	}
+	interfaces, err := net.Interfaces()
+	if err != nil {
+		return "", 0, err
+	}
+	for _, device := range interfaces {
+		if device.Name == config.WindowsTUNName || device.Flags&net.FlagUp == 0 || device.Flags&net.FlagLoopback != 0 {
+			continue
+		}
+		addresses, err := device.Addrs()
+		if err != nil {
+			continue
+		}
+		for _, address := range addresses {
+			ip, _, parseErr := net.ParseCIDR(address.String())
+			if parseErr == nil && ip.To4() != nil && !ip.IsLoopback() && !ip.IsLinkLocalUnicast() {
+				return device.Name, device.Index, nil
+			}
+		}
+	}
+	return "", 0, errors.New("no underlay interface is available")
 }
 
 type discardCallback struct{}

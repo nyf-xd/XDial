@@ -1,4 +1,4 @@
-//go:build !darwin && !ios && (!linux || android)
+//go:build !darwin && !ios && !windows && (!linux || android)
 
 package libbox
 

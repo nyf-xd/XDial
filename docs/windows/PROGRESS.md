@@ -21,7 +21,8 @@
 - AnyConnect 账号/证书仍未提供，VPN 线路未拨通。
 
 **下一步**
-- 提权环境实测：起 XDial 网卡 → 访问直连目标 → 断开关闭后确认网卡/路由/DNS 无残留。
+- 提权环境实测自检已写好（\`core/windowsservice/wintun_windows_test.go\`，默认跳过）：管理员会话里执行
+  \`$env:XDIAL_WINTUN_LIVE='1'; $env:GOWORK='C:\XDial\build\patched-go\xdial.work'; $env:GOTOOLCHAIN='go1.26.5'; go test -tags with_gvisor,with_utls ./core/windowsservice -run WintunIngressLive -v\`，它会建网卡、验证路由/适配器 DNS、走一次 HTTP，再断开并确认网卡/路由消失。
 - 接 AnyConnect：用 `libbox.Start` 带凭证启动 `vpn` 出口，补企业 DNS 与服务器地址排除。
 
 ---

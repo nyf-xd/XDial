@@ -71,6 +71,10 @@ func TestWintunIngressLive(t *testing.T) {
 	if err := udpQueryThroughDataPlane(ctx); err != nil {
 		t.Fatalf("UDP through the adapter failed: %v", err)
 	}
+	if err := fetchThroughDataPlane(ctx, loopbackService(t)); err != nil {
+		t.Fatalf("loopback through the adapter failed: %v", err)
+	}
+	t.Log("loopback service reachable through the data plane")
 	// A dead data plane must not leave the adapter, its routes or its DNS in
 	// place. Stop only the data plane, then prove Withdraw still restores the
 	// system.
@@ -87,6 +91,30 @@ func TestWintunIngressLive(t *testing.T) {
 	if out := run(t, "netsh", "interface", "ipv4", "show", "route"); strings.Contains(out, config.WindowsTUNName) {
 		t.Fatalf("routes left behind:\n%s", out)
 	}
+}
+
+func loopbackService(t *testing.T) string {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			go func(conn net.Conn) {
+				defer conn.Close()
+				buf := make([]byte, 1024)
+				_, _ = conn.Read(buf)
+				_, _ = conn.Write([]byte("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"))
+			}(conn)
+		}
+	}()
+	return "http://" + listener.Addr().String() + "/"
 }
 
 func liveProfile(t *testing.T) json.RawMessage {

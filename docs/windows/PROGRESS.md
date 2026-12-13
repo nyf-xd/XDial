@@ -4,6 +4,28 @@
 
 ---
 
+## 2026-12-14（KI-09 与自动选场景）
+
+**做了什么**
+- 修复 KI-09：数据面拨本机回环时不再绑到物理网卡，其他目标仍绑定。分流测试端点改回 `127.0.0.1`。
+- 自动选场景接到会话：SSID 命中才切换，未命中保持当前；手动选择保持到下一次条件变化。手动 `CommitSwitch` 不会被记成自动切换。注入事件与系统读取用 `injected` / `observed` 区分。
+- 实读 SSID 走 WLAN API。本机位置权限关闭，返回拒绝访问，单独标成权限不足，不当成“没连上”。
+
+**证据**
+- 提权回归 `TestWintunIngressLive`：`loopback service reachable through the data plane`，外部 `1.1.1.1` 与 DNS 仍通，`exit=0`。断开后无 `XDial` 网卡。日志 `C:\XDial\build\tmp\ki09.log`。
+- 提权回归 `TestWintunSplitLive`：回环假代理上，域名/IP 分流与切换后反转均成立，`exit=0`。日志 `C:\XDial\build\tmp\split2.log`。
+- 离线：`TestScenarioSelectorSSIDHitMissAndManual`、`TestManualSwitchIsNotAnAutomaticCondition`、`TestManualCommitIsNotAnAutomaticSwitch` 通过。后者是会话模拟，不是真实 Wi-Fi 切换。
+
+**未验 / 风险**
+- 真实 SSID 触发未验：`netsh wlan show interfaces` 要求位置权限，`WlanQueryInterface` 返回错误 5。打开位置权限前不能声称自动切换已在本机 Wi-Fi 上发生。
+- 地区自动判定未接网络查询，未命中不会换场景。
+- AnyConnect 实拨仍待凭据。
+
+**下一步**
+- 位置权限打开后再验真实 SSID 变化触发切换，并核对断开后恢复。不把这次注入测试当成该项证据。
+
+---
+
 ## 2026-12-14（Wintun 无凭据实机验收）
 
 **做了什么**

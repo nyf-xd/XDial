@@ -148,7 +148,7 @@ func (s *ScenarioSelector) pick(ssid, country string) (*struct {
 	if err != nil {
 		return nil, err
 	}
-	raw, err := mobile.PickScenario(string(scenarios), string(zegions), strings.TrimSpace(ssid), country)
+	raw, err := mobile.PickScenario(string(scenarios), string(regions), strings.TrimSpace(ssid), country)
 	if err != nil {
 		return nil, err
 	}

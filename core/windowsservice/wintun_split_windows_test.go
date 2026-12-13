@@ -134,37 +134,14 @@ func splitProfile(t *testing.T, proxyHost string, proxyPort int, flipped bool) j
 // it proves which line carried the flow.
 func startFakeProxy(t *testing.T) (string, int) {
 	t.Helper()
-	// The data plane binds outbound sockets to the underlay interface, so a
-	// loopback listener would be unreachable from it. Listen on the underlay
-	// address instead.
-	name, _, err := underlayInterface()
-	if err != nil {
-		t.Fatal(err)
-	}
-	device, err := net.InterfaceByName(name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	addrs, err := device.Addrs()
-	if err != nil {
-		t.Fatal(err)
-	}
-	var host string
-	for _, addr := range addrs {
-		ip, _, parseErr := net.ParseCIDR(addr.String())
-		if parseErr == nil && ip.To4() != nil && !ip.IsLinkLocalUnicast() {
-			host = ip.To4().String()
-			break
-		}
-	}
-	if host == "" {
-		t.Fatalf("underlay %s has no IPv4 address", name)
-	}
-	listener, err := net.Listen("tcp", host+":0")
+	// KI-09: a data-plane socket dialing this machine's loopback must not be
+	// pinned to the physical underlay. 127.0.0.1 is the regression target.
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { listener.Close() })
+	host := listener.Addr().(*net.TCPAddr).IP.String()
 	go func() {
 		for {
 			conn, err := listener.Accept()

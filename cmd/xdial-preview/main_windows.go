@@ -159,7 +159,7 @@ func run(diag bool) error {
 			Connection   struct{ Phase string }
 		}
 	}
-	if json.Unmarshal(status, &report) != nil || report.Code != "ok" || report.Status.Instance == "" || report.Status.IngressScope != "wfp-absent" || report.Status.Connection.Phase != "disconnected" {
+	if json.Unmarshal(status, &report) != nil || report.Code != "ok" || report.Status.Instance == "" || report.Status.IngressScope != "wintun-absent" || report.Status.Connection.Phase != "disconnected" {
 		return errors.New("试用服务未返回预期的未接管状态。")
 	}
 	if diag {

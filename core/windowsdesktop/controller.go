@@ -131,11 +131,11 @@ func (v View) StatusText() string {
 }
 
 func (v View) IngressText() string {
-	if v.Code == "ingress_unavailable" || v.Ingress == "unavailable" || v.IngressScope == "wfp-absent" || v.IngressScope == "none" {
+	if v.Code == "ingress_unavailable" || v.Ingress == "unavailable" || v.IngressScope == "wintun-absent" || v.IngressScope == "wfp-absent" || v.IngressScope == "none" {
 		return Explain("ingress_unavailable")
 	}
-	if v.Ingress == "ready" && v.IngressScope == "wfp" {
-		return "系统入口已由服务报告为就绪"
+	if v.Ingress == "ready" && (v.IngressScope == "wintun" || v.IngressScope == "wfp") {
+		return "系统入口已就绪，流量由 XDial 接管"
 	}
 	if v.Ingress == "" {
 		return ""

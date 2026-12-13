@@ -13,7 +13,7 @@
 | 2026-12-13 | 日志落 `%ProgramData%\XDial\logs`，不写用户目录 | 服务与托盘共用同一路径，便于收集 |
 | 2026-12-13 | 地点触发不实现，SSID 与地区为可选 | Windows 定位受策略限制，性价比低 |
 | 2026-12-14 | 系统入口本期按 Wintun 实现，不写 WFP callout 驱动 | 无微软证明签名，callout 本周不可能交付；Wintun 驱动随 sing-tun 内置且已签名。代价：拿不到内核级进程归属，按应用分流不做承诺，应用规则集在 Windows 生成配置时直接报错；上游 `docs/agent/windows-ingress.md` 只作设计参考，不改动 |
-| 2026-12-14 | Windows 出站 socket 用 IP_UNICAST_IF 绑定 Underlay，索引传网络字节序 | 不绑定$��把数据面自己的出站重新送进 TUN 形成环路；实测 host 字节序返回 WSAEADDRNOTAVAIL |
+| 2026-12-14 | Windows 出站 socket 用 IP_UNICAST_IF 绑定 Underlay，索引传网络字节序 | 不绑定会把数据面自己的出站重新送进 TUN 形成环路；实测 host 字节序返回 WSAEADDRNOTAVAIL |
 | 2026-12-14 | 入口显式提供默认 Underlay 接口；退役租约 Withdraw 为空操作 | libbox 平台缝隙取代了 sing-box 自带网络监控，缺它拒绝启动；旧租约清理会删掉新数据面的网卡 |
 | 2026-12-14 | Windows 数据面拨本机回环时不绑 Underlay | `IP_UNICAST_IF` 绑到物理网卡后 127.0.0.1 不可达；只跳过回环，其他目标仍绑定以防环路 |
 | 2026-12-14 | 自动选场景复用共享选择器；手动选择保持到下一次条件变化 | 未命中不换场景；手动 `CommitSwitch` 不是自动切换；事件注入与系统读取必须分开标记 |

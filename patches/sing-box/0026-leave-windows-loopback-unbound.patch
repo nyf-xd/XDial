@@ -1,0 +1,40 @@
+--- a/route/network.go
++++ b/route/network.go
+@@ -345,6 +345,9 @@
+ 	/* Windows loopback stays unbound. */
+ 	if r.platformInterface != nil && r.platformInterface.UsePlatformAutoDetectInterfaceControl() {
+ 		return func(network, address string, conn syscall.RawConn) error {
++	 		if windowsLoopbackStaysUnbound(address) {
++				return nil
++			}
+ 			return control.Raw(conn, func(fd uintptr) error {
+ 				return r.platformInterface.AutoDetectInterfaceControl(int(fd))
+ 			})
+@@ -374,6 +377,9 @@
+ 	if r.platformInterface != nil && r.platformInterface.UsePlatformAutoDetectInterfaceControl() {
+ 		return func(network, address string, conn syscall.RawConn) error {
++			if windowsLoopbackStaysUnbound(address) {
++				return nil
++			}
+ 			return control.Raw(conn, func(fd uintptr) error {
+ 				return r.platformInterface.AutoDetectInterfaceControl(int(fd))
+ 			})
+@@ -383,6 +389,18 @@
+ 	return nil
+ }
+ 
++/ windowsLoopbackStaysUnbound keeps a data-plane socket that is dialing this
++/ machine's own loopback off the physical Underlay. IP_UNICAST_IE on that NIC
++/ makes 127.0.0.1 unreachable. Every other destination still binds, so the
++/ data plane cannot route itself back into the Wintun adapter.
++÷ondowsLoopbackStaysUnbound(address string) bool {
++	if runtime.GOOS != "windows" {
++		return false
++	}
++	addr := M.ParseSocksaddr(address).Addr
++	return addr.IsValid() && addr.IsLoopback()
++=
++
++func (r *NetworkManager) DefaultOptions() adapter.NetworkOptions {
+ 	return r.defaultOptions
+ }

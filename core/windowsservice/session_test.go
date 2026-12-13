@@ -192,6 +192,60 @@ func newHarness(t *testing.T, probeErr error) *harness {
 	return h
 }
 
+func TestManualSwitchIsNotAnAutomaticCondition(t *testing.T) {
+	h := newHarness(t, nil)
+	h.net.values = []string{"net-a"}
+	first := outcomeOf(t, h.session.Handle(context.Background(), "connect", mutationPayload(t, h.session, validProfile(t))))
+	if first.Code != CodeOK || h.ingress.commits != 0 {
+		t.Fatalf("connect = %+v commits=%d", first, h.ingress.commits)
+	}
+	before := h.ingress.prepares
+	switched := outcomeOf(t, h.session.Handle(context.Background(), "switch", mutationPayload(t, h.session, officeProfile(t))))
+	if switched.Code != CodeOK || h.ingress.prepares != before+1 {
+		t.Fatalf("manual switch = %+v prepares=%d", switched, h.ingress.prepares)
+	}
+	decision, code := h.session.NoteCondition("XD-Office", "", ScenarioSourceInjected)
+	if code != CodeOK || decision.Applied || h.ingress.prepares != before+1 {
+		t.Fatalf("same injected condition must not switch again: %+v %s prepares=%d", decision, code, h.ingress.prepares)
+	}
+	decision, code = h.session.NoteCondition("XD-Home", "", ScenarioSourceObserved)
+	if code != CodeOK || !decision.Applied || decision.Source != ScenarioSourceObserved || decision.Reason != "wifi" || h.ingress.prepares != before+2 {
+		t.Fatalf("observed SSID change = %+v %s prepares=%d", decision, code, h.ingress.prepares)
+	}
+}
+
+func officeProfile(t *testing.T) json.RawMessage {
+	t.Helper()
+	profile := config.Profile{
+		ActiveScenarioID: "office",
+		Lines:            []config.Line{{ID: "direct", Name: "Direct", Type: config.LineTypeDirect, Enabled: true}},
+		Scenarios: []config.Scenario{
+			{ID: "office", Name: "Office", DefaultLineID: "direct", MatchSSIDs: []string{"XD-Office"}},
+			{ID: "home", Name: "Home", DefaultLineID: "direct", MatchSSIDs: []string{"XD-Home"}},
+		},
+	}
+	raw, err := json.Marshal(profile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
+func outcomeOf(t *testing.T, outcome Outcome) Outcome {
+	t.Helper()
+	return outcome
+}
+
+func mutationPayload(t *testing.T, session *Session, profile json.RawMessage) []byte {
+	t.Helper()
+	status := session.Handle(context.Background(), "status", nil)
+	raw, err := json.Marshal(Mutation{ExpectedInstance: status.Status.Instance, ExpectedRevision: status.Status.Revision, Profile: profile})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
+}
+
 func validProfile(t *testing.T) json.RawMessage {
 	t.Helper()
 	profile := config.Profile{

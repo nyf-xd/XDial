@@ -71,13 +71,13 @@ try {
   $output=$proc.StandardOutput.ReadToEnd().Trim()
   if (-not $output.StartsWith('PREVIEW_READY ')){throw 'Missing authenticated service status'}
   $fact=$output.Substring(14)|ConvertFrom-Json
-  if ($fact.code -ne 'ok' -or $fact.status.ingressScope -ne 'wfp-absent' -or $fact.status.connection.phase -ne 'disconnected'){throw ('Unexpected status '+$output)}
+  if ($fact.code -ne 'ok' -or (@('wintun-absent','wfp-absent') -notcontains $fact.status.ingressScope) -or $fact.status.connection.phase -ne 'disconnected'){throw ('Unexpected status '+$output)}
   if($proc.ExitCode -ne 0) {throw ('Preview exit '+$proc.ExitCode)}
   if(@(Get-ChildItem -LiteralPath $env:TEMP -Directory -Filter 'xdial-preview-*').Count -ne 0) {throw 'Preview state directory left behind'}
   if(!$serviceChild.HasExited -or !$childUI.HasExited) {throw 'Preview child left behind'}
   if([bool](Get-Service -Name 'XDialService' -ErrorAction SilentlyContinue) -ne $hadService) { throw 'SCM state changed' }
   'PASS ZIP checksum and unsigned preview executables'
-  'PASS real XDial window + authenticated status: disconnected / wfp-absent'
+  'PASS real XDial window + authenticated status: disconnected / ingress not installed'
   'PASS normal window close; app, launcher, and per-user service exited; SCM registration unchanged'
 } finally {
   if($proc -and !$proc.HasExited){$proc.Kill();$proc.WaitForExit()}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"net/netip"
 	"path"
+	"path/filepath"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -103,14 +104,28 @@ const (
 	PlatformMacOS Platform = iota
 	PlatformNE
 	PlatformTransparentProxy
+	// PlatformWindows 是 Windows 桌面数据面：sing-box 以库的形式跑在 service
+	// 进程内（与 NE 相同），入口是自己创建的 Wintun 适配器，而不是 Apple 的
+	// packetFlow。它沿用桌面 DNS 语义，但不绑定 route.default_interface，
+	// 因为 Windows 的 Underlay 由 sing-box 的接口监控给出。
+	PlatformWindows
 )
+
+// WindowsTUNName 是 XDial 在 Windows 上拥有并负责删除的 Wintun 适配器名。
+const WindowsTUNName = "XDial"
 
 func (p Platform) isNetworkExtension() bool {
 	return p == PlatformNE || p == PlatformTransparentProxy
 }
 
 func (p Platform) isDesktop() bool {
-	return p == PlatformMacOS
+	return p == PlatformMacOS || p == PlatformWindows
+}
+
+// usesInProcessBridge 表示 sing-box 就在当前进程里，AnyConnect 线路走注册在
+// libbox 里的 vpn outbound，而不是 127.0.0.1 上的 SOCKS 中转。
+func (p Platform) usesInProcessBridge() bool {
+	return p == PlatformNE || p == PlatformWindows
 }
 
 func (p Platform) isTransparentProxy() bool {
@@ -151,6 +166,16 @@ func GenerateSingBoxFor(profile *Profile, socksPort int, vpnServerIP string, pla
 
 // GenerateSingBoxAndroid uses the OS-provided Underlay DNS for the existing
 // mobile fallback transport. DNS dispatch remains entirely inside sing-box.
+// GenerateSingBoxWindows 生成 Windows 桌面数据面的 sing-box 配置。入口是
+// Wintun + gVisor；DNS 沿用桌面分域语义；AnyConnect 线路走进程内 vpn 出口。
+func GenerateSingBoxWindows(profile *Profile, basePath string) ([]byte, error) {
+	// filepath, not path: the Windows service passes a drive-letter directory.
+	if basePath == "" || !filepath.IsAbs(basePath) {
+		return nil, fmt.Errorf("windows state directory must be absolute")
+	}
+	return generateSingBox(profile, 0, "", PlatformWindows, basePath, nil, nil, "", nil)
+}
+
 func GenerateSingBoxAndroid(profile *Profile, basePath string, systemDNS []string) ([]byte, error) {
 	if _, err := validateTransparentProxySystemDNS(systemDNS); err != nil {
 		return nil, err
@@ -471,7 +496,7 @@ func generateSingBox(
 			"server":      "127.0.0.1",
 			"server_port": socksPort,
 		}
-		if platform.isNetworkExtension() {
+		if platform.usesInProcessBridge() {
 			// NE 模式下 sing-box 是库,跑在同一进程里,"vpn" 出口是
 			// core/libbox/vpn_outbound.go 注册的自研 outbound(直接拨
 			// VPNBridge,不经本地 SOCKS5 中转);macOS 模式下 sing-box 是
@@ -771,6 +796,10 @@ func generateSingBox(
 	} else if platform == PlatformTransparentProxy && transparentIngress.androidResource && transparentIngress.osRoutedResource {
 		// The OS routing table selects the Underlay for every destination.
 	} else if platform == PlatformTransparentProxy && transparentIngress.androidResource {
+		route["auto_detect_interface"] = true
+	} else if platform == PlatformWindows {
+		// Windows 由 sing-box 的接口监控选择 Underlay，并把它自己创建的 Wintun
+		// 适配器登记为排除项；这里不能给 default_interface，也不需要宿主快照。
 		route["auto_detect_interface"] = true
 	} else if platform == PlatformMacOS || platform == PlatformTransparentProxy {
 		underlayInterface = strings.TrimSpace(underlayInterface)
@@ -1108,7 +1137,7 @@ func ActiveTailscaleLine(profile *Profile) (*Line, error) {
 // 路径,库内运行没有子进程 cwd,相对路径会落到只读的 app bundle 目录。
 func buildExperimental(platform Platform, basePath string) map[string]interface{} {
 	cachePath := "cache.db"
-	if platform.isNetworkExtension() {
+	if platform.isNetworkExtension() || platform == PlatformWindows {
 		cachePath = path.Join(basePath, "cache.db")
 	}
 	exp := map[string]interface{}{
@@ -1151,6 +1180,18 @@ func buildTUNInbound(vpnServerIP string, platform Platform) map[string]interface
 	// 依赖系统接口名称的 system stack 后假连接。
 	if platform.isNetworkExtension() {
 		inbound["stack"] = "gvisor"
+		return inbound
+	}
+	if platform == PlatformWindows {
+		// Wintun 适配器由 XDial 的 Windows 入口创建并负责删除；gVisor 栈让
+		// sing-box 在用户态终止连接，不依赖 WFP 或内核注入。
+		inbound["interface_name"] = WindowsTUNName
+		inbound["auto_route"] = true
+		inbound["strict_route"] = false
+		inbound["stack"] = "gvisor"
+		if vpnServerIP != "" {
+			inbound["route_exclude_address"] = []string{vpnServerIP + "/32"}
+		}
 		return inbound
 	}
 	inbound["auto_route"] = true

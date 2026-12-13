@@ -19,8 +19,16 @@ PROGRAMS = {
     "app/xdial-desktop.exe": "xdial-desktop",
     "app/xdial-service.exe": "xdial-service",
 }
+WINDOWS_TAGS = "with_gvisor,with_utls"
 TAG = re.compile(r"v(?:0|[1-9][0-9]*)(?:\.(?:0|[1-9][0-9]*)){2}(?:-beta\.[1-9][0-9]*)?")
 SHA = re.compile(r"[0-9a-f]{40}")
+
+
+def go_toolchain(repository: Path) -> str:
+    for line in (repository / "go.mod").read_text("utf-8").splitlines():
+        if line.startswith("go "):
+            return "go" + line.split()[1]
+    raise ValueError("go.mod has no go directive")
 
 
 def expected_at(repository: Path, ref: str) -> bool:
@@ -75,8 +83,12 @@ def verify(directory: Path, tag: str, commit: str) -> None:
 def build(directory: Path, tag: str) -> None:
     name = asset_name(tag)
     commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+    # The data plane embeds sing-box (gVisor stack, uTLS) and must be built
+    # with the exact toolchain go.mod declares: newer toolchains re-enable
+    # json/v2 aliases this dependency set does not compile against.
     env = {**os.environ, "GOOS": "windows", "GOARCH": "amd64", "CGO_ENABLED": "0",
-           "GOFLAGS": "", "GOWORK": str(ROOT / "build/patched-go/xdial.work")}
+           "GOFLAGS": "", "GOWORK": str(ROOT / "build/patched-go/xdial.work"),
+           "GOTOOLCHAIN": go_toolchain(ROOT)}
     directory.mkdir(parents=True, exist_ok=True)
     # Only allowlisted payloads enter the archive; never zip a previous build directory.
     with tempfile.TemporaryDirectory() as scratch:
@@ -89,7 +101,8 @@ def build(directory: Path, tag: str) -> None:
             binary = temp / Path(entry).name
             target = "./cmd/" + package
             flags = ["-ldflags=-H=windowsgui"] if package == "xdial-preview" else []
-            subprocess.run(["go", "build", "-trimpath", "-buildvcs=true", *flags, "-o", str(binary), target],
+            subprocess.run(["go", "build", "-trimpath", "-buildvcs=true", "-tags", WINDOWS_TAGS,
+                            *flags, "-o", str(binary), target],
                            env=env, cwd=ROOT, check=True)
             payload[entry] = binary
             packages.append(target)
@@ -100,7 +113,7 @@ def build(directory: Path, tag: str) -> None:
             if Path(folder).resolve() == ROOT:
                 continue
             licenses = [p for p in Path(folder).iterdir() if p.is_file()
-                        and p.name.lower().startswith(("license", "copying", "notice", "copyright"))]
+                        and p.name.lower().startswith(("license", "licence", "copying", "notice", "copyright"))]
             if not licenses:
                 raise ValueError("no license for linked module " + module)
             for license_file in licenses:

@@ -44,7 +44,7 @@ func TestWindowsOpenDoesNotInstallIngress(t *testing.T) {
 	}
 	t.Cleanup(func() { service.Close() })
 	status := service.session.Handle(context.Background(), "status", nil)
-	if status.Code != CodeOK || status.Status.Ingress != "unavailable" || status.Status.IngressScope != ingressScopeWFPAbsent || status.Status.UnderlayScope != "interfaces-only" {
+	if status.Code != CodeOK || status.Status.Ingress != "unavailable" || status.Status.IngressScope != ingressScopeWintunAbsent || status.Status.UnderlayScope != "interfaces-only" {
 		t.Fatalf("status %+v", status)
 	}
 	raw, err := json.Marshal(Mutation{ExpectedInstance: service.session.instance, ExpectedRevision: service.session.revision, Profile: validProfile(t)})

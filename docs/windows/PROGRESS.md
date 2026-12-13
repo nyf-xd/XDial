@@ -4,6 +4,28 @@
 
 ---
 
+## 2026-12-14（Wintun 入口骨架）
+
+**做了什么**
+- 工具链收口：`go 1.27.4` 与 `go-json-experiment/json` 不兼容（`json.SkipFunc` 未定义），libbox 无法编译。改为 `GOTOOLCHAIN=go1.26.5` 重建 `build/patched-go`，`scripts/windows_preview.py` 现从 `go.mod` 读取版本并显式固定，同时加 `with_gvisor,with_utls` 构建标签。
+- `core/config`：新增 `PlatformWindows`（`GenerateSingBoxWindows`）。TUN 入口 = `interface_name: XDial` + `auto_route` + `stack: gvisor`；路由用 `auto_detect_interface` 而非 macOS 的 `default_interface` 快照；AnyConnect 线路走进程内 `vpn` 出口；DNS 沿用桌面分域语义；应用规则集照旧拒绝。
+- `core/windowsservice`：新增 `WintunIngress`（`wintun_windows.go`）实现 `SystemIngress`：Probe 只检查提权与系统版本；Install 渲染配置、用 `libbox` 进程内启动 sing-box（`TunOpener` → `tun.New` 建 Wintun 网卡），等待 `XDial` 接口出现；Withdraw 停数据面 → SetupAPI 删除网卡 → 等接口消失 → 刷新解析缓存，幂等。`service_windows.go` 改为装配 `NewWintunIngress(root)`，未提权时 scope 为 `wintun-absent`。
+- 测试：新增 `generator_windows_test.go`（TUN/路由/vpn 出口形状、应用规则拒绝）；`core/windowsservice` 测试改为断言 `wintun-absent`；`scripts/test-windows-preview.ps1` 接受未提权 scope。
+
+**结论**
+- Windows 目标下 `core/libbox`、`core/windowsservice`、`core/config` 均可编译并通过 vet；数据面以库形式进 service 的方案成立（不需要外置 sing-box.exe）。
+- 预览 ZIP 现在包含 gVisor 数据面，体积 41 MB；许可证清单补上 divert-go 的 `LICENCE` 拼写。
+
+**卡点**
+- 当前会话非提权，Wintun 网卡创建/删除与路由、DNS 接管没有实机证据；需要管理员会话或 UAC 授权才能跑 KI-05 的验证。
+- AnyConnect 账号/证书仍未提供，VPN 线路未拨通。
+
+**下一步**
+- 提权环境实测：起 XDial 网卡 → 访问直连目标 → 断开关闭后确认网卡/路由/DNS 无残留。
+- 接 AnyConnect：用 `libbox.Start` 带凭证启动 `vpn` 出口，补企业 DNS 与服务器地址排除。
+
+---
+
 ## 2026-12-13（阶段一：本机链路跑通）
 
 **做了什么**

@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 	"sync"
 	"time"
 
@@ -92,6 +93,8 @@ type Session struct {
 	lease         IngressLease
 	profile       json.RawMessage
 	underlay      string
+	scenarios     *ScenarioSelector
+	condition     string
 	cleanup       bool
 	networkFailed bool
 	retry         Timer
@@ -328,6 +331,45 @@ func (s *Session) apply(ctx context.Context, operation string, profile json.RawM
 	return s.switchProfile(ctx, profile, identity)
 }
 
+// NoteCondition evaluates one SSID or region observation. A manual selection
+// stays in place, and a miss does not switch. source separates an OS reading
+// from an injected fact; this method never treats a manual commit as automatic.
+func (s *Session) NoteCondition(ssid, country string, source ScenarioSource) (ScenarioDecision, string) {
+	select {
+	case <-s.ctx.Done():
+		return ScenarioDecision{}, CodeStopped
+	case <-s.gate:
+	}
+	defer func() { s.gate <- struct{}{} }()
+	if s.scenarios == nil || s.profile == nil {
+		return ScenarioDecision{}, CodeInvalidState
+	}
+	fact := strings.TrimSpace(ssid) + "\n" + strings.ToUpper(strings.TrimSpace(country))
+	if fact == s.condition {
+		selected, manual := s.scenarios.Selected()
+		return ScenarioDecision{ScenarioID: selected, Reason: "unchanged", Source: source, Manual: manual}, CodeOK
+	}
+	// A manual choice holds only until the condition itself changes.
+	if s.condition != "" {
+		s.scenarios.ReleaseManual()
+	}
+	decision, err := s.scenarios.Observe(ssid, country, source)
+	if err != nil {
+		return ScenarioDecision{}, CodeInvalidRequest
+	}
+	s.condition = fact
+	if !decision.Applied || s.lease == nil {
+		return decision, CodeOK
+	}
+	ctx, cancel := context.WithTimeout(s.ctx, 45*time.Second)
+	defer cancel()
+	code := s.switchProfile(ctx, s.scenarios.Profile(), s.underlay)
+	if code != CodeOK {
+		decision.Applied = false
+	}
+	return decision, code
+}
+
 func (s *Session) connect(ctx context.Context, profile json.RawMessage, identity string) string {
 	s.controller.RequestConnection(true)
 	s.controller.ObserveUnderlay(identity)
@@ -373,6 +415,7 @@ func (s *Session) connect(ctx context.Context, profile json.RawMessage, identity
 	}
 	s.lease = lease
 	s.underlay = identity
+	s.rememberScenarios(profile)
 	s.controller.CompleteAttempt(epoch, true, false, 0)
 	return CodeOK
 }
@@ -413,7 +456,21 @@ func (s *Session) switchProfile(ctx context.Context, profile json.RawMessage, id
 	s.profile = append(json.RawMessage(nil), profile...)
 	s.underlay = identity
 	s.revision++
+	s.rememberScenarios(profile)
 	return CodeOK
+}
+
+func (s *Session) rememberScenarios(profile json.RawMessage) {
+	selector, err := NewScenarioSelector(profile, nil, true)
+	if err != nil {
+		s.scenarios = nil
+		return
+	}
+	// A connect or manual switch is an explicit choice until a later condition changes.
+	selected, _ := selector.Selected()
+	_ = selector.SelectManual(selected)
+	s.scenarios = selector
+	s.condition = ""
 }
 
 func (s *Session) scheduleRetry(delay time.Duration) {

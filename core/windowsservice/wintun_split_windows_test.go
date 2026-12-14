@@ -30,6 +30,7 @@ func TestWintunSplitLive(t *testing.T) {
 	if os.Getenv("XDIAL_WINTUN_SPLIT") != "1" {
 		t.Skip("set XDIAL_WINTUN_SPLIT=1 in an elevated shell to run the split test")
 	}
+	acquireNetworkLock(t)
 	host, port := startFakeProxy(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()

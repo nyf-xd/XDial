@@ -26,6 +26,7 @@ func TestWintunIngressLive(t *testing.T) {
 	if os.Getenv("XDIAL_WINTUN_LIVE") != "1" {
 		t.Skip("set XDIAL_WINTUN_LIVE=1 in an elevated shell to run the live ingress test")
 	}
+	acquireNetworkLock(t)
 	root := t.TempDir()
 	ingress := NewWintunIngress(root)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)

@@ -29,6 +29,7 @@ func TestWindowsServiceClientLive(t *testing.T) {
 	if os.Getenv("XDIAL_WINDOWS_CLIENT") != "1" {
 		t.Skip("set XDIAL_WINDOWS_CLIENT=1 in an elevated shell")
 	}
+	acquireNetworkLock(t)
 	identity, err := controlpipe.CurrentIdentity()
 	if err != nil {
 		t.Fatal(err)

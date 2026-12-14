@@ -4,6 +4,37 @@
 
 ---
 
+## 2026-12-14（Beta 5 重测 + Beta 6 可手测：掩码凭据、Profile/场景、按需提权）
+
+**跨线网络测试锁**
+- 新增 `C:\Users\tkpdwin\XDial-PoC-network.lock`（不删除锁文件）。所有提权实机测试在 Go 测试内用 `CreateFile` 以 FileShare.None 独占打开并持有到清理和基线核对结束；锁忙或发现已有 VPN 会话时跳过，不抢锁、不停别的任务。托管模式 e2e 脚本同样先取锁并持有到核对结束。
+- 本轮未改位置权限，未拨公司 AnyConnect，未用真实内网名。所有凭据为合成测试值（`vpn.example.test` / `alice` / `synthetic-*`）。
+
+**A. Beta 5 隔离复测（原包，不覆盖）**
+- 原包隔离到 `build/releases/beta5/`：SHA-256 `83caa694e426c025751a3aedcb5c9c2e0f697f216d446c5c1a959dc8f08d8ff9`，`BUILD.json` commit `9712c25`；构建与冒烟脚本与该提交相比无差异。
+- 冒烟（非提权）：新日志 `build/tmp/beta5-smoke.log`，三条 PASS。
+- 打包客户端 e2e（提权服务 + 隔离二进制 + 合成直连 Profile，新日志 `build/tmp/beta5-e2e.log`）：connect 后适配器存在、`routes=10`、适配器 DNS `198.18.0.2`、DNS 解析成功、HTTP 200；disconnect 后适配器消失、`routes=0`、WiFi DNS 与基线一致、HTTP 200。
+- 入口分流/切换验收（`TestWintunAcceptanceLive`，新日志 `build/tmp/beta5-acceptance.log`）：直连出口真实到公网、代理出口命中假 SS 标记、`alpha`/`beta` 分到两个受控解析器、切换后出口反转、断开后网卡/路由/DNS/连通性恢复，PASS。核心入口代码与 `9712c25` 无差异。
+- 未覆盖：公司 AnyConnect 实拨与内网域名、真实 Profile 的 DoH 上游、SSID 自动切换（受位置权限限制）。
+
+**B. Beta 6（commit `49a3f55`，包 `build/releases/beta6/XDial-Windows-x64-Preview-v0.0.0-beta.6.zip`，SHA-256 `8d7c59f783191601022f781bcda1adfbd19cb4082a82b8602b70cf6a42ca8e15`）**
+- 桌面库/控制器：列出并持久化 Profile 来源选择；读取/保存 AnyConnect 线路的服务器、账号、密码（空密码保留旧值）；`View` 只暴露是否有密码，不携带密码；新增错误码 `no_vpn_line`、`invalid_credentials`。
+- Windows UI：新增 Profile 下拉、场景下拉（切换走现有切换事务）、VPN 服务器/账号输入框、掩码密码框（ES_PASSWORD）、保存凭据、导入 Profile（文件对话框）；刷新不覆盖正在编辑的字段；退出时先断开再停托管服务。
+- 按需管理员服务：无安装参数时进入托管模式，在 `%LOCALAPPDATA%\XDial\service` 建私有状态与 policy，点击连接或 CLI `connect` 时用正常 UAC（`ShellExecute runas`）启动 `xdial-service.exe serve`；新增控制操作 `shutdown` 供退出时停止服务；CLI 增加 `stop`。
+- 构建与验证：构建通过（含 ZIP 校验与 vcs 干净校验）；非提权冒烟三条 PASS（`build/tmp/beta6-smoke.log`）；窗口结构核对（`build/tmp/beta6-ui.log`）：2 个 ComboBox、3 个 Edit（密码框 `masked=True`）、5 个按钮，启动后无适配器；UI 内保存合成凭据并重开回填成功（`build/tmp/beta6-ui-save.log`，密码框不回显、保存后清空）；托管模式端到端（`build/tmp/beta6-managed.log`）：非提权 CLI `connect` 经 UAC 拉起服务并连接成功（适配器、`routes=10`、DNS `198.18.0.2`、HTTP 200），`disconnect` 后适配器/路由消失，`stop` 后无服务进程残留。
+- 桌面快捷方式：`C:\Users\tkpdwin\Desktop\XDial Beta 6.lnk` → `C:\XDial\build\releases\beta6\install\app\xdial-desktop.exe`（实际客户端，非预览壳）。已实测快捷方式可启动窗口、启动后不拨号、关闭即退出（`build/tmp/beta6-shortcut.log`）。
+
+**未验 / 风险**
+- 公司 AnyConnect 真实登录需用户在本机界面输入真实凭据，单列待用户手测；无 2FA 需求已确认，当前仅支持账号/密码。
+- UI 的“连接”按钮触发 UAC 弹窗需人工点“是”；自动化环境用 CLI 走通同一 `Ensure` 路径。
+- 真实 Profile 的 DoH 上游组合、内网域名分流、SSID 自动切换仍未验。
+- 旧版 `core/config` 的 macOS `.app` 路径测试在 Windows 主机仍失败，与本轮无关。
+
+**下一步**
+- 用户按手测步骤在 Beta 6 输入公司 VPN 服务器/账号/密码并连接验证；随后补安装脚本与自动升级实机验收。
+
+---
+
 ## 2026-12-14（Wintun 客户端可用：出口、DNS、切换、崩溃恢复、打包验证）
 
 **做了什么**

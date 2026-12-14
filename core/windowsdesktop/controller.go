@@ -69,6 +69,10 @@ func Explain(code string) string {
 		return "还没有可连接的场景"
 	case "invalid_profile":
 		return "配置无法导入或保存"
+	case "invalid_credentials":
+		return "VPN 服务器、账号或密码无效"
+	case "no_vpn_line":
+		return "当前 Profile 没有 AnyConnect 线路，请先导入公司 Profile"
 	case "network_observer_failed":
 		return "系统网络事实无法读取，已停止沿用旧快照"
 	default:
@@ -99,6 +103,8 @@ type View struct {
 	Phase                 string
 	Desired               bool
 	Scenarios             []Scenario
+	Profiles              []ProfileSource
+	VPN                   VPNState
 	Code                  string
 	Ingress               string
 	IngressScope          string
@@ -179,6 +185,14 @@ func (c *Controller) Snapshot(ctx context.Context) View {
 		return view
 	}
 	view.Scenarios = scenes
+	if profiles, err := c.store.Profiles(); err == nil {
+		view.Profiles = profiles
+	}
+	if vpn, err := c.store.VPN(); err == nil {
+		view.VPN = vpn
+	} else if errors.Is(err, ErrNoVPNLine) {
+		view.VPN = VPNState{}
+	}
 	if c.service == nil {
 		return view
 	}
@@ -262,6 +276,37 @@ func (c *Controller) Import(ctx context.Context, raw, name string) (View, error)
 	return c.Snapshot(ctx), nil
 }
 
+// SelectProfile changes which Profile source edits and credentials target.
+func (c *Controller) SelectProfile(ctx context.Context, id string) (View, error) {
+	next, err := c.store.SelectProfile(id)
+	if err != nil {
+		return c.fail(err)
+	}
+	if err = c.store.Save(next); err != nil {
+		return c.fail(err)
+	}
+	return c.Snapshot(ctx), nil
+}
+
+// SaveVPN stores the AnyConnect server and credentials in the sealed library.
+// An empty password keeps the stored one; the password never enters the View.
+func (c *Controller) SaveVPN(ctx context.Context, server, username, password string) (View, error) {
+	next, err := c.store.SaveVPN(server, username, password)
+	if err != nil {
+		if errors.Is(err, ErrInvalidVPN) {
+			return c.fail(&OpError{Code: "invalid_credentials", Err: err})
+		}
+		if errors.Is(err, ErrNoVPNLine) {
+			return c.fail(&OpError{Code: "no_vpn_line", Err: err})
+		}
+		return c.fail(err)
+	}
+	if err = c.store.Save(next); err != nil {
+		return c.fail(err)
+	}
+	return c.Snapshot(ctx), nil
+}
+
 func (c *Controller) mutate(ctx context.Context, operation, profile string) (View, error) {
 	var last View
 	for attempt := 0; attempt < 2; attempt++ {
@@ -303,6 +348,10 @@ func (c *Controller) fail(err error) (View, error) {
 		view.Code = "configuration_conflict"
 	case errors.Is(err, ErrNoScenario):
 		view.Code = "no_scenario"
+	case errors.Is(err, ErrNoVPNLine):
+		view.Code = "no_vpn_line"
+	case errors.Is(err, ErrInvalidVPN):
+		view.Code = "invalid_credentials"
 	case errors.Is(err, ErrBusy):
 		view.Code = "configuration_busy"
 	case errors.Is(err, ErrAbsent), errors.Is(err, ErrUnreadable):

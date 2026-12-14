@@ -33,6 +33,7 @@ var (
 	ErrUnreadable = errors.New("configuration unreadable")
 	ErrConflict   = errors.New("configuration conflict")
 	ErrNoScenario = errors.New("no scenario")
+	ErrInvalidVPN = errors.New("invalid vpn settings")
 )
 
 // KeyStore returns the 32-byte library key. create is true only when no
@@ -499,4 +500,245 @@ func ReadUserFile(path string) ([]byte, error) {
 		return nil, ErrUnreadable
 	}
 	return buf, nil
+}
+
+// ProfileSource is one imported or local Profile in the user's library. The
+// library keeps every source; the runtime projection merges their lines and
+// rules, so this is a management scope rather than a second routing switch.
+type ProfileSource struct {
+	ID       string
+	Name     string
+	Selected bool
+	HasVPN   bool
+}
+
+// VPNState describes the AnyConnect line the window would edit. It never
+// carries the saved password, only whether one is present.
+type VPNState struct {
+	Available   bool
+	LineName    string
+	Server      string
+	Username    string
+	HasPassword bool
+}
+
+var ErrNoVPNLine = errors.New("no anyconnect line")
+
+// Profiles lists the library sources and marks the currently selected one.
+func (s *Store) Profiles() ([]ProfileSource, error) {
+	text, err := s.Text()
+	if err != nil {
+		return nil, err
+	}
+	summary, err := config.ProfileLibrarySummary(text)
+	if err != nil {
+		return nil, ErrUnreadable
+	}
+	var parsed struct {
+		Sources []struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"sources"`
+		EditingID string `json:"editing_id"`
+	}
+	if err = json.Unmarshal([]byte(summary), &parsed); err != nil {
+		return nil, ErrUnreadable
+	}
+	runtime, err := config.ProfileLibraryRuntime(text)
+	if err != nil {
+		return nil, ErrUnreadable
+	}
+	vpnOwners := map[string]bool{}
+	var doc struct {
+		Lines []struct {
+			Type            config.LineType `json:"type"`
+			IdentityProfile string          `json:"identity_profile_id"`
+		} `json:"lines"`
+	}
+	if json.Unmarshal([]byte(runtime), &doc) == nil {
+		for _, line := range doc.Lines {
+			if line.Type == config.LineTypeVPN {
+				vpnOwners[line.IdentityProfile] = true
+			}
+		}
+	}
+	out := make([]ProfileSource, 0, len(parsed.Sources))
+	for _, source := range parsed.Sources {
+		out = append(out, ProfileSource{
+			ID:       source.ID,
+			Name:     source.Name,
+			Selected: source.ID == parsed.EditingID,
+			HasVPN:   vpnOwners[source.ID],
+		})
+	}
+	return out, nil
+}
+
+// SelectProfile changes which source edits target. It returns the next
+// library text; the caller saves it.
+func (s *Store) SelectProfile(id string) (string, error) {
+	text, err := s.Text()
+	if err != nil {
+		return "", err
+	}
+	next, err := config.SelectProfileLibrarySource(text, id)
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrUnreadable, err)
+	}
+	if _, err = config.ProfileLibraryRuntime(next); err != nil {
+		return "", ErrUnreadable
+	}
+	return next, nil
+}
+
+func editingProfileID(text string) string {
+	summary, err := config.ProfileLibrarySummary(text)
+	if err != nil {
+		return ""
+	}
+	var parsed struct {
+		EditingID string `json:"editing_id"`
+	}
+	if json.Unmarshal([]byte(summary), &parsed) != nil {
+		return ""
+	}
+	return parsed.EditingID
+}
+
+// vpnTarget returns the AnyConnect line of the selected source, or the first
+// enabled AnyConnect line when that source has none.
+func vpnTarget(runtime, editing string) (json.RawMessage, *config.Line, error) {
+	var doc struct {
+		Lines []config.Line `json:"lines"`
+	}
+	if err := json.Unmarshal([]byte(runtime), &doc); err != nil {
+		return nil, nil, ErrUnreadable
+	}
+	var fallback *config.Line
+	for i := range doc.Lines {
+		line := &doc.Lines[i]
+		if line.Type != config.LineTypeVPN {
+			continue
+		}
+		if editing != "" && line.IdentityProfileID == editing {
+			raw, _ := json.Marshal(line)
+			return raw, line, nil
+		}
+		if fallback == nil && line.Enabled {
+			fallback = line
+		}
+	}
+	if fallback != nil {
+		raw, _ := json.Marshal(fallback)
+		return raw, fallback, nil
+	}
+	return nil, nil, ErrNoVPNLine
+}
+
+// VPN reports the AnyConnect line the window edits. The password stays sealed.
+func (s *Store) VPN() (VPNState, error) {
+	text, err := s.Text()
+	if err != nil {
+		return VPNState{}, err
+	}
+	runtime, err := config.ProfileLibraryRuntime(text)
+	if err != nil {
+		return VPNState{}, ErrUnreadable
+	}
+	_, line, err := vpnTarget(runtime, editingProfileID(text))
+	if err != nil {
+		return VPNState{}, err
+	}
+	name := line.Name
+	if name == "" {
+		name = line.ID
+	}
+	return VPNState{
+		Available:   true,
+		LineName:    name,
+		Server:      line.VPNServer,
+		Username:    line.VPNUsername,
+		HasPassword: line.VPNPassword != "",
+	}, nil
+}
+
+// SaveVPN writes the AnyConnect server and credentials into the library. An
+// empty password keeps the stored one. The next library text is returned
+// sealed only after the caller saves it; nothing here logs a value.
+func (s *Store) SaveVPN(server, username, password string) (string, error) {
+	text, err := s.Text()
+	if err != nil {
+		return "", err
+	}
+	server = strings.TrimSpace(server)
+	username = strings.TrimSpace(username)
+	if server == "" || len(server) > 255 || strings.ContainsAny(server, " \t\r\n\x00") {
+		return "", fmt.Errorf("%w: server", ErrInvalidVPN)
+	}
+	if username == "" || len(username) > 256 || strings.ContainsAny(username, "\r\n\x00") {
+		return "", fmt.Errorf("%w: username", ErrInvalidVPN)
+	}
+	if len(password) > 1024 || strings.IndexByte(password, 0) >= 0 {
+		return "", fmt.Errorf("%w: password", ErrInvalidVPN)
+	}
+	runtime, err := config.ProfileLibraryRuntime(text)
+	if err != nil {
+		return "", ErrUnreadable
+	}
+	_, line, err := vpnTarget(runtime, editingProfileID(text))
+	if err != nil {
+		return "", err
+	}
+	if password == "" && line.VPNPassword == "" {
+		return "", fmt.Errorf("%w: password required", ErrInvalidVPN)
+	}
+	var doc map[string]json.RawMessage
+	if err = json.Unmarshal([]byte(runtime), &doc); err != nil {
+		return "", ErrUnreadable
+	}
+	var lines []map[string]json.RawMessage
+	if err = json.Unmarshal(doc["lines"], &lines); err != nil {
+		return "", ErrUnreadable
+	}
+	changed := false
+	for i := range lines {
+		id := ""
+		_ = json.Unmarshal(lines[i]["id"], &id)
+		kind := ""
+		_ = json.Unmarshal(lines[i]["type"], &kind)
+		if kind != string(config.LineTypeVPN) || id != line.ID {
+			continue
+		}
+		set := func(key, value string) {
+			encoded, _ := json.Marshal(value)
+			lines[i][key] = encoded
+		}
+		set("vpn_server", server)
+		set("vpn_username", username)
+		if password != "" {
+			set("vpn_password", password)
+		}
+		changed = true
+		break
+	}
+	if !changed {
+		return "", ErrNoVPNLine
+	}
+	encodedLines, err := json.Marshal(lines)
+	if err != nil {
+		return "", ErrUnreadable
+	}
+	doc["lines"] = encodedLines
+	draft, err := json.Marshal(doc)
+	if err != nil {
+		return "", ErrUnreadable
+	}
+	next, err := config.ApplyProfileLibraryRuntime(text, string(draft))
+	if err != nil {
+		return "", fmt.Errorf("%w: %v", ErrUnreadable, err)
+	}
+	if _, err = config.ProfileLibraryRuntime(next); err != nil {
+		return "", ErrUnreadable
+	}
+	return next, nil
 }

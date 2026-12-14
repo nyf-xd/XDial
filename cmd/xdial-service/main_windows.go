@@ -50,7 +50,11 @@ func run() error {
 		if err != nil {
 			return err
 		}
-		<-serviceDone()
+		stop := serviceDone()
+		select {
+		case <-stop:
+		case <-service.ShutdownRequested():
+		}
 		return service.Close()
 	}
 	if op != "status" && op != "connect" && op != "switch" && op != "disconnect" {

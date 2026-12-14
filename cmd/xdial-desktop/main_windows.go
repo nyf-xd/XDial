@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/kafeifei/xdial/core/windowsdesktop"
 )
@@ -38,24 +39,45 @@ func run(args []string) error {
 		command = rest[0]
 		rest = rest[1:]
 	}
-	if command != "ui" && command != "status" && command != "connect" && command != "disconnect" && command != "switch" && command != "import" {
+	if command != "ui" && command != "status" && command != "connect" && command != "disconnect" && command != "switch" && command != "import" && command != "stop" {
 		return fmt.Errorf("unknown command")
 	}
-	if *pipe == "" || *sid == "" {
+	var managed *managedService
+	var endpoint windowsdesktop.Endpoint
+	if *pipe == "" && *sid == "" {
+		// Hand-test mode without an installer: a private state directory plus
+		// an elevated service started on demand through a normal UAC consent.
+		var err error
+		if managed, err = resolveManaged(); err != nil {
+			return err
+		}
+		endpoint = managed.Endpoint()
+	} else if *pipe == "" || *sid == "" {
 		return fmt.Errorf("pipe name and server SID must come from the installer")
+	} else {
+		endpoint = windowsdesktop.Endpoint{Pipe: *pipe, ServerSID: *sid}
 	}
-	endpoint := windowsdesktop.Endpoint{Pipe: *pipe, ServerSID: *sid}
 	switch command {
 	case "ui":
 		if len(rest) != 0 {
 			return fmt.Errorf("unexpected argument")
 		}
-		return runUI(dir, endpoint)
+		return runUI(dir, endpoint, managed)
 	case "status", "connect", "disconnect":
 		if len(rest) != 0 {
 			return fmt.Errorf("unexpected argument")
 		}
-		return runCommand(dir, endpoint, command, "")
+		return runCommand(dir, endpoint, managed, command, "")
+	case "stop":
+		if len(rest) != 0 {
+			return fmt.Errorf("unexpected argument")
+		}
+		if managed == nil {
+			return fmt.Errorf("stop is only available in managed mode")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), windowsdesktop.CallBudget())
+		defer cancel()
+		return managed.Shutdown(ctx)
 	case "switch":
 		inner := flag.NewFlagSet("switch", flag.ContinueOnError)
 		scene := inner.String("scenario", "", "scenario id")
@@ -65,7 +87,7 @@ func run(args []string) error {
 		if inner.NArg() != 0 || *scene == "" {
 			return fmt.Errorf("switch requires --scenario")
 		}
-		return runCommand(dir, endpoint, command, *scene)
+		return runCommand(dir, endpoint, managed, command, *scene)
 	case "import":
 		inner := flag.NewFlagSet("import", flag.ContinueOnError)
 		name := inner.String("name", "", "source name")
@@ -100,13 +122,18 @@ func openController(dir string, endpoint windowsdesktop.Endpoint) (*windowsdeskt
 	return windowsdesktop.New(store, endpoint), nil
 }
 
-func runCommand(dir string, endpoint windowsdesktop.Endpoint, command, scenario string) error {
+func runCommand(dir string, endpoint windowsdesktop.Endpoint, managed *managedService, command, scenario string) error {
 	controller, err := openController(dir, endpoint)
 	if err != nil {
 		return err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), windowsdesktop.CallBudget())
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
+	if managed != nil && (command == "connect" || command == "switch") {
+		if err = managed.Ensure(ctx, nil); err != nil {
+			return err
+		}
+	}
 	var view windowsdesktop.View
 	switch command {
 	case "status":

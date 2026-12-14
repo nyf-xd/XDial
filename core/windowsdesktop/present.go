@@ -16,6 +16,14 @@ func actionName(action string) string {
 		return "连接"
 	case "disconnect":
 		return "断开"
+	case "switch":
+		return "切换场景"
+	case "profile":
+		return "选择 Profile"
+	case "save":
+		return "保存凭据"
+	case "import":
+		return "导入配置"
 	default:
 		return "操作"
 	}

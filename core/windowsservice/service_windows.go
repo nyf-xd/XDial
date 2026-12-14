@@ -29,6 +29,7 @@ type Service struct {
 	ctx       context.Context
 	cancel    context.CancelFunc
 	observer  sync.WaitGroup
+	shutdown  chan struct{}
 	closeOnce sync.Once
 	closeErr  error
 }
@@ -74,7 +75,7 @@ func Open(root string) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	service := &Service{lock: lock}
+	service := &Service{lock: lock, shutdown: make(chan struct{}, 1)}
 	service.ctx, service.cancel = context.WithCancel(context.Background())
 	success := false
 	defer func() {
@@ -115,8 +116,26 @@ func Open(root string) (*Service, error) {
 	return service, nil
 }
 
+// ShutdownRequested fires when the desktop asks this service to exit. The
+// serve loop closes the service, which withdraws any committed ingress.
+func (s *Service) ShutdownRequested() <-chan struct{} { return s.shutdown }
+
 func (s *Service) handlers() map[string]controlpipe.Handler {
-	handlers := make(map[string]controlpipe.Handler, 4)
+	handlers := make(map[string]controlpipe.Handler, 5)
+	handlers["shutdown"] = func(_ context.Context, _ controlpipe.Identity, payload json.RawMessage) (json.RawMessage, error) {
+		if len(payload) != 0 {
+			return nil, errors.New("invalid shutdown request")
+		}
+		raw, err := json.Marshal(Outcome{Code: CodeOK, Status: s.session.status()})
+		if err != nil {
+			return nil, errors.New("invalid control response")
+		}
+		select {
+		case s.shutdown <- struct{}{}:
+		default:
+		}
+		return raw, nil
+	}
 	for _, operation := range []string{"status", "connect", "switch", "disconnect"} {
 		op := operation
 		handlers[op] = func(ctx context.Context, _ controlpipe.Identity, payload json.RawMessage) (json.RawMessage, error) {

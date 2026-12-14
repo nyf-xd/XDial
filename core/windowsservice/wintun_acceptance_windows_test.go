@@ -28,6 +28,7 @@ func TestWintunExitCleanupLive(t *testing.T) {
 	if os.Getenv("XDIAL_WINTUN_EXIT") != "1" {
 		t.Skip("set XDIAL_WINTUN_EXIT=1 to run the crash recovery acceptance")
 	}
+	acquireNetworkLock(t)
 	if _, err := net.InterfaceByName(config.WindowsTUNName); err == nil {
 		t.Fatal("an adapter is already installed before the acceptance started")
 	}
@@ -125,6 +126,7 @@ func TestWintunAcceptanceLive(t *testing.T) {
 	if os.Getenv("XDIAL_WINTUN_ACCEPTANCE") != "1" {
 		t.Skip("set XDIAL_WINTUN_ACCEPTANCE=1 in an elevated shell")
 	}
+	acquireNetworkLock(t)
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
 	defer cancel()
 	baseline, err := captureNetworkBaseline()

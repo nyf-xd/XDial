@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -45,6 +46,7 @@ type WintunIngress struct {
 	mu           sync.Mutex
 	live         *wintunLease
 	dnsOverrides []config.WindowsDNSOverride
+	cleanupOnce  sync.Once
 }
 
 // NewWintunIngress binds the ingress to the service state directory. The
@@ -52,6 +54,29 @@ type WintunIngress struct {
 // its cache there.
 func NewWintunIngress(root string) *WintunIngress {
 	return &WintunIngress{root: root}
+}
+
+// EnableExitCleanup removes the adapter when this process is asked to stop.
+// It is the recovery path for an interrupted service. A later manual deletion
+// is only a fallback and is not evidence that recovery worked.
+func (w *WintunIngress) EnableExitCleanup() {
+	if w == nil {
+		return
+	}
+	w.cleanupOnce.Do(func() {
+		signals := make(chan os.Signal, 1)
+		signal.Notify(signals, os.Interrupt)
+		go func() {
+			<-signals
+			w.mu.Lock()
+			live := w.live
+			w.mu.Unlock()
+			if live != nil {
+				_ = live.Withdraw(context.Background())
+			}
+			os.Exit(1)
+		}()
+	})
 }
 
 func (w *WintunIngress) Scope() string {
@@ -148,6 +173,9 @@ func (w *WintunIngress) CommitSwitch(ctx context.Context, candidate IngressCandi
 		previous.replaceRuntime(restore)
 		return nil, err
 	}
+	if next.box != nil {
+		next.box.ClearRuntimeDNSCache()
+	}
 	previous.markClosed()
 	lease := &wintunLease{ingress: w, runtime: next}
 	cand.closed = true
@@ -210,6 +238,7 @@ func (w *WintunIngress) plan(req IngressRequest) (wintunPlan, error) {
 type wintunRuntime struct {
 	request IngressRequest
 	box     *libbox.Libbox
+	config  []byte
 	once    sync.Once
 	err     error
 }
@@ -232,7 +261,7 @@ func (w *WintunIngress) start(ctx context.Context, req IngressRequest) (*wintunR
 		_ = instance.Stop()
 		return nil, fmt.Errorf("windows data plane failed to start: %w", err)
 	}
-	runtime := &wintunRuntime{request: plan.request, box: instance}
+	runtime := &wintunRuntime{request: plan.request, box: instance, config: append([]byte(nil), plan.config...)}
 	if err = waitAdapter(ctx); err != nil {
 		_ = runtime.stop()
 		_ = w.cleanup(context.WithoutCancel(ctx))

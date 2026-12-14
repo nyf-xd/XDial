@@ -411,6 +411,22 @@ func (l *Libbox) IsRunning() bool {
 
 // Status 返回一个 JSON 字符串描述当前状态,形如 {"running":true}。
 // 与 OnStatusChanged 推送的语义一致,但供 Swift 侧主动轮询用。
+// ClearRuntimeDNSCache drops sing-box's per-domain DNS cache for the running
+// generation. Windows keeps that cache across a data-plane restart, so a
+// switched scenario would otherwise keep using the previous resolver.
+func (l *Libbox) ClearRuntimeDNSCache() {
+	l.mu.Lock()
+	ctx := l.runtimeCtx
+	running := l.running && l.box != nil && ctx != nil
+	l.mu.Unlock()
+	if !running {
+		return
+	}
+	if router := service.FromContext[adapter.DNSRouter](ctx); router != nil {
+		router.ClearCache()
+	}
+}
+
 func (l *Libbox) Status() string {
 	l.mu.Lock()
 	defer l.mu.Unlock()

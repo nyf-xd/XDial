@@ -177,9 +177,10 @@ func GenerateSingBoxWindows(profile *Profile, basePath string) ([]byte, error) {
 // Address is a numeric IPv4 host. It never accepts a name, so a test cannot
 // send a real internal name to a public resolver by accident.
 type WindowsDNSOverride struct {
-	Tag     string
-	Address string
-	Port    int
+	Tag        string
+	Address    string
+	Port       int
+	DropDetour bool
 }
 
 func GenerateSingBoxWindowsWithDNS(profile *Profile, basePath string, overrides []WindowsDNSOverride) ([]byte, error) {
@@ -216,6 +217,9 @@ func applyWindowsDNSOverrides(rendered []byte, overrides []WindowsDNSOverride) (
 			server["server"] = ip.String()
 			server["server_port"] = override.Port
 			delete(server, "tls")
+			if override.DropDetour {
+				delete(server, "detour")
+			}
 			replaced = true
 		}
 		if !replaced {

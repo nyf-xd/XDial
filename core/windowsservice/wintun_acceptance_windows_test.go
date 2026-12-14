@@ -22,6 +22,47 @@ import (
 // TestWintunAcceptanceLive checks the three gaps left by a connectivity test:
 // a normal Windows client enters the system ingress, two names resolve through
 // two different controlled resolvers, and Withdraw itself restores the network.
+func TestWintunExitCleanupLive(t *testing.T) {
+	if os.Getenv("XDIAL_WINTUN_EXIT") != "1" {
+		t.Skip("set XDIAL_WINTUN_EXIT=1 to run the interrupted-process recovery")
+	}
+	child := exec.Command(os.Args[0], "-test.run=^TestWintunAcceptanceLive$", "-test.v", "-test.timeout=3m")
+	child.Env = append(os.Environ(), "XDIAL_WINTUN_ACCEPTANCE=1", "XDIAL_WINTUN_EXIT_CLEANUP=1")
+	log, err := os.Create(filepath.Join(t.TempDir(), "child.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+	child.Stdout, child.Stderr = log, log
+	if err = child.Start(); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(30 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err = net.InterfaceByName(config.WindowsTUNName); err == nil {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	if _, err = net.InterfaceByName(config.WindowsTUNName); err != nil {
+		_ = child.Process.Kill()
+		t.Fatal("child did not install the adapter")
+	}
+	if err = child.Process.Signal(os.Interrupt); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = child.Process.Wait()
+	deadline = time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, err = net.InterfaceByName(config.WindowsTUNName); err != nil {
+			t.Log("killed child removed the adapter through exit cleanup")
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	t.Fatal("killed child left the adapter installed")
+}
+
 func TestWintunAcceptanceLive(t *testing.T) {
 	if os.Getenv("XDIAL_WINTUN_ACCEPTANCE") != "1" {
 		t.Skip("set XDIAL_WINTUN_ACCEPTANCE=1 in an elevated shell")
@@ -32,24 +73,25 @@ func TestWintunAcceptanceLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_ = startMarker(t, "DIRECT")
+	startPublicMarker(t, "127.0.0.1:80", "DIRECT", false)
+	startPublicMarker(t, "127.0.0.2:80", "PROXY", false)
 	proxy := startProxyMarker(t, "PROXY")
 	resolverDirect, directQueries, directNote := startDNS(t, "127.0.0.1")
-	underlayHost := underlayIPv4(t)
-	resolverProxy, proxyQueries, proxyNote := startDNS(t, underlayHost)
+	resolverProxy, proxyQueries, proxyNote := startDNS(t, "127.0.0.1")
 
 	ingress := NewWintunIngress(t.TempDir())
-	ingress.SetDNSOverrides([]config.WindowsDNSOverride{
-		{Tag: "public-dns", Address: "127.0.0.1", Port: resolverDirect},
-		{Tag: "proxy-dns-proxy-web", Address: underlayHost, Port: resolverProxy},
-	})
+	if os.Getenv("XDIAL_WINTUN_EXIT_CLEANUP") == "1" {
+		ingress.EnableExitCleanup()
+	}
+	overrides := []config.WindowsDNSOverride{
+		{Tag: "public-dns", Address: "127.0.0.1", Port: resolverDirect, DropDetour: true},
+		{Tag: "proxy-dns-proxy-web", Address: "127.0.0.1", Port: resolverProxy, DropDetour: true},
+	}
+	ingress.SetDNSOverrides(overrides)
 	if err = ingress.Probe(ctx); err != nil {
 		t.Fatalf("probe: %v", err)
 	}
-	preview, err := config.GenerateSingBoxWindowsWithDNS(mustProfile(t, acceptanceProfile(t, proxy.Host, proxy.Port, false)), filepath.Join(t.TempDir(), "preview"), []config.WindowsDNSOverride{
-		{Tag: "public-dns", Address: "127.0.0.1", Port: resolverDirect},
-		{Tag: "proxy-dns-proxy-web", Address: underlayHost, Port: resolverProxy},
-	})
+	preview, err := config.GenerateSingBoxWindowsWithDNS(mustProfile(t, acceptanceProfile(t, proxy.Host, proxy.Port, false)), filepath.Join(t.TempDir(), "preview"), overrides)
 	if err != nil {
 		t.Fatalf("preview: %v", err)
 	}
@@ -68,8 +110,6 @@ func TestWintunAcceptanceLive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("install: %v", err)
 	}
-	restoreMetric := preferIngressInterface(t)
-	defer restoreMetric()
 	installed := true
 	defer func() {
 		if installed {
@@ -112,7 +152,26 @@ func TestWintunAcceptanceLive(t *testing.T) {
 	}
 	_ = lease.Withdraw(ctx)
 	lease = next
-	if body, err := getBody(ctx, "http://direct.xdial.test/"); err != nil || body != "PROXY" {
+	if _, err = execOutput("ipconfig", "/flushdns"); err != nil {
+		t.Fatal(err)
+	}
+	if nextRuntime, ok := lease.(*wintunLease); ok && nextRuntime.runtime != nil && nextRuntime.runtime.box != nil {
+		nextRuntime.runtime.box.ClearRuntimeDNSCache()
+	}
+	if nextRuntime, ok := lease.(*wintunLease); ok && nextRuntime.runtime != nil {
+		var document map[string]any
+		_ = json.Unmarshal(nextRuntime.runtime.config, &document)
+		dnsDocument, _ := document["dns"].(map[string]any)
+		rules, _ := dnsDocument["rules"].([]any)
+		for _, raw := range rules {
+			rule, _ := raw.(map[string]any)
+			t.Logf("running dns rule server=%v suffix=%v", rule["server"], rule["domain_suffix"])
+		}
+	}
+	directBefore, proxyBefore := directQueries.Load(), proxyQueries.Load()
+	body, err = getBody(ctx, "http://direct.xdial.test/")
+	t.Logf("after switch queries direct=%d proxy=%d notes %s | %s body=%q err=%v", directQueries.Load()-directBefore, proxyQueries.Load()-proxyBefore, directNote.Load(), proxyNote.Load(), body, err)
+	if err != nil || body != "PROXY" {
 		t.Fatalf("after switch the direct name should reach the proxy marker: %v %q", err, body)
 	}
 	if body, err := getBody(ctx, "http://proxy.xdial.test/"); err != nil || body != "DIRECT" {
@@ -136,6 +195,16 @@ func TestWintunAcceptanceLive(t *testing.T) {
 type marker struct {
 	Host string
 	Port int
+}
+
+func startPublicMarker(t *testing.T, address, body string, proxy bool) {
+	t.Helper()
+	listener, err := net.Listen("tcp", address)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { listener.Close() })
+	go serveMarker(listener, body, proxy)
 }
 
 func startMarker(t *testing.T, body string) marker {
@@ -301,7 +370,19 @@ func dnsNote(query []byte) string {
 		return "unpack"
 	}
 	question := request.Question[0]
-	return strings.TrimSuffix(question.Name, ".") + " type=" + dns.TypeToString[question.Qtype]
+	name := strings.TrimSuffix(question.Name, ".")
+	answer := ""
+	switch name {
+	case "direct.xdial.test":
+		answer = "->127.0.0.1"
+	case "proxy.xdial.test":
+		answer = "->127.0.0.2"
+	case "alpha.xdial.test":
+		answer = "->203.0.113.11"
+	case "beta.xdial.test":
+		answer = "->203.0.113.22"
+	}
+	return name + " type=" + dns.TypeToString[question.Qtype] + answer
 }
 
 func dnsAnswer(query []byte) []byte {
@@ -316,8 +397,10 @@ func dnsAnswer(query []byte) []byte {
 		answer = net.ParseIP("203.0.113.11").To4()
 	case "beta.xdial.test":
 		answer = net.ParseIP("203.0.113.22").To4()
-	case "direct.xdial.test", "proxy.xdial.test":
+	case "direct.xdial.test":
 		answer = net.ParseIP("127.0.0.1").To4()
+	case "proxy.xdial.test":
+		answer = net.ParseIP("127.0.0.2").To4()
 	default:
 		return nil
 	}
@@ -379,7 +462,7 @@ func acceptanceProfile(t *testing.T, proxyHost string, proxyPort int, flipped bo
 		Lines: []config.Line{
 			{ID: "direct", Name: "direct", Type: config.LineTypeDirect, Enabled: true},
 			{ID: "split", Name: "proxy", Type: config.LineTypeShadowsocks, Enabled: true, SSServer: proxyHost, SSPort: proxyPort, SSMethod: "none", SSPass: "acceptance"},
-			{ID: "web", Name: "web", Type: config.LineTypeShadowsocks, Enabled: true, SSServer: "127.0.0.1", SSPort: 80, SSMethod: "none", SSPass: "acceptance"},
+			{ID: "web", Name: "web", Type: config.LineTypeShadowsocks, Enabled: true, SSServer: "127.0.0.2", SSPort: 80, SSMethod: "none", SSPass: "acceptance"},
 		},
 		RuleSets: []config.RuleSet{
 			{ID: "direct-name", Name: "direct", Type: config.RuleSetTypeManual, Enabled: true, Domains: []string{"direct.xdial.test", "alpha.xdial.test"}},

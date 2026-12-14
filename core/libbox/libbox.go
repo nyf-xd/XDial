@@ -1755,6 +1755,16 @@ func (l *Libbox) coldStart(
 		}
 	}
 
+	if startErr == nil && capability != nil {
+		injected, injectErr := injectTunnelEnterpriseDNS(configJSON, capabilitySnapshot.dnsJSON)
+		if injectErr != nil {
+			startErr = injectErr
+			startErrorCode = ErrCodeConfig
+		} else {
+			configJSON = injected
+		}
+	}
+
 	runtimeDiag := &runtimeDiagnostics{}
 	ctx := boxContext(baseCtx)
 	ctx = service.ContextWith[*runtimeDiagnostics](ctx, runtimeDiag)

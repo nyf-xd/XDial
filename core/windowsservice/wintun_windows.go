@@ -263,7 +263,17 @@ func (w *WintunIngress) start(ctx context.Context, req IngressRequest) (*wintunR
 		_ = instance.Stop()
 		return nil, err
 	}
-	if err = instance.StartStandalone(string(plan.config)); err != nil {
+	profile, parseErr := config.ParseRuntimeProfile(plan.request.Profile)
+	if parseErr != nil {
+		_ = instance.Stop()
+		return nil, fmt.Errorf("windows profile is invalid: %w", parseErr)
+	}
+	vpn, vpnErr := anyConnectStartFor(profile)
+	if vpnErr != nil {
+		_ = instance.Stop()
+		return nil, vpnErr
+	}
+	if err = startDataPlane(instance, vpn, string(plan.config)); err != nil {
 		_ = instance.Stop()
 		return nil, fmt.Errorf("windows data plane failed to start: %w", err)
 	}

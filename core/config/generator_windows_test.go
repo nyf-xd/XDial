@@ -2,6 +2,7 @@ package config
 
 import (
 	"encoding/json"
+	"strings"
 	"testing"
 )
 
@@ -63,5 +64,64 @@ func TestGenerateSingBoxWindowsRefusesApplicationRules(t *testing.T) {
 	scenario.Bindings = append(scenario.Bindings, RuleBinding{RuleSetID: "app", LineID: "vpn"})
 	if _, err := GenerateSingBoxWindows(profile, t.TempDir()); err == nil {
 		t.Fatal("windows ingress must refuse application rules")
+	}
+}
+
+// On Windows the tunnel's enterprise DNS is only known after the AnyConnect
+// handshake, so the generated config carries a reserved sentinel that libbox
+// replaces before start. Enterprise-bound domains must be routed to that
+// resolver and never to the public default.
+func TestGenerateSingBoxWindowsEnterpriseDNSIsTunnelOnly(t *testing.T) {
+	t.Parallel()
+	data, err := GenerateSingBoxWindows(testProfile(), t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var cfg map[string]interface{}
+	if err = json.Unmarshal(data, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	dns := cfg["dns"].(map[string]interface{})
+	servers := dns["servers"].([]interface{})
+	found := false
+	for _, raw := range servers {
+		server := raw.(map[string]interface{})
+		if server["tag"] == desktopEnterpriseDNSTag {
+			if server["server"] != WindowsTunnelDNSSentinel || server["detour"] != "vpn" || server["type"] != "tcp" {
+				t.Fatalf("enterprise-dns server = %+v", server)
+			}
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("windows enterprise-dns resolver is missing")
+	}
+	rules, _ := dns["rules"].([]interface{})
+	enterpriseRoutes := 0
+	for _, raw := range rules {
+		rule := raw.(map[string]interface{})
+		if rule["server"] == desktopEnterpriseDNSTag {
+			enterpriseRoutes++
+		}
+	}
+	if enterpriseRoutes == 0 {
+		t.Fatalf("enterprise domains are not routed to enterprise-dns: %v", rules)
+	}
+
+	// A scenario that does not reference the VPN line must not gain a tunnel
+	// resolver at all.
+	profile := testProfile()
+	profile.ActiveScenarioID = "direct-only"
+	profile.Scenarios = append(profile.Scenarios, Scenario{ID: "direct-only", Name: "直连", DefaultLineID: "direct"})
+	data, err = GenerateSingBoxWindows(profile, t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var plain map[string]interface{}
+	if err = json.Unmarshal(data, &plain); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), WindowsTunnelDNSSentinel) {
+		t.Fatal("non-VPN scenario received the tunnel DNS sentinel")
 	}
 }

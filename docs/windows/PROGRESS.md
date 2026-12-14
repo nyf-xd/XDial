@@ -4,6 +4,19 @@
 
 ---
 
+## 2026-12-14（离线修复 Beta 14 两处真实拨入阻塞：企业 DNS fail-closed + AnyConnect 启动接线）
+
+- **企业 DNS 仅走隧道**：`core/config/generator.go` 在 Windows 且活动场景把企业域名绑定到 AnyConnect 线时，额外生成 `enterprise-dns`（`type: tcp`, `detour: vpn`, 地址为保留占位 `240.0.0.53`）和域名规则；`core/libbox/tunnel_enterprise_dns.go` 在 AnyConnect 握手成功后用握手下发的首个 IPv4 DNS 替换占位，若握手没有可用 DNS 或配置缺解析器则拒绝启动。sing-box 规则命中后只走指定 transport，失败不会回落 `final`。
+- **AnyConnect 启动接线**：`core/windowsservice/anyconnect_windows.go` 根据活动场景选择启动方式：引用启用的 AnyConnect 线时用 `libbox.Start(server, user, pass, config)`（仅当线路显式 `AllowInsecure` 时才走 insecure 变体，默认保持证书校验），否则保持 `StartStandalone`。缺服务器/账号/密码在任何拨号之前报错；启动失败返回错误并 `instance.Stop()`，不留下租约/网卡。切换场景与断开走同一 `wintunRuntime.stop()`/`cleanup` 路径。
+- **离线验证**（合成数据，无真实拨号、无外部解析、未取网络锁）：
+  - `core/config`：`TestGenerateSingBoxWindowsEnterpriseDNSIsTunnelOnly` 通过（VPN 场景含 `enterprise-dns` 占位与规则；非 VPN 场景不含）。
+  - `core/libbox`（文件级 `go test`）：`TestInjectTunnelEnterpriseDNS*` 通过（替换为握手 DNS、缺失 DNS 拒绝启动、普通配置不变）。
+  - `core/windowsservice`：`TestStartDataPlane*`、`TestAnyConnectStart*` 通过（VPN 走 `Start`、直连走 `StartStandalone`、显式 insecure 才启用、缺凭据在拨号前拒绝、失败向上传播）。
+  - 回归：`core/windowsdesktop` 全量测试通过；`core/windowsservice` 非实机测试通过；构建通过（beta.15）。
+- **仍需实拨验证**：真实 AnyConnect 握手与 DNS 下发、企业域名经隧道解析、五站 DNS/HTTPS/出口/分流、断开后网卡路由 DNS 恢复。另注：`core/libbox` 全量测试包在 Windows 主机上因既有 `mobile_underlay_dns_test.go` 缺平台标签无法编译（与本次改动无关），本轮用文件级测试验证了新函数。
+
+---
+
 ## 2026-12-14（AnyConnect 导入/凭据提示离线回归 + 后端接线缺口）
 
 - UI：导入公司 Profile 后自动跳到线路页；活动场景使用 AnyConnect 但缺凭据时常驻提示；点连接在 UAC 前拦截并显示 `vpn_credentials_missing`（不启服务、不建网卡）；修复下拉选中项不同步、报错后列表丢失。合成 Profile 离线回归通过（`build/tmp/experience-vpnhint.log`），版本 `v0.0.0-beta.14`（commit `79ba884`）。

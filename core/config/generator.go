@@ -115,6 +115,14 @@ const (
 // WindowsTUNName 是 XDial 在 Windows 上拥有并负责删除的 Wintun 适配器名。
 const WindowsTUNName = "XDial"
 
+// WindowsTunnelDNSSentinel marks the enterprise resolver in a Windows config.
+// The tunnel's handshake DNS is only known after AnyConnect connects, so the
+// generator emits this reserved address and libbox replaces it with the first
+// negotiated IPv4 DNS server before starting sing-box. If no tunnel DNS is
+// available, libbox refuses to start: enterprise domains must never fall back
+// to the public resolver.
+const WindowsTunnelDNSSentinel = "240.0.0.53"
+
 func (p Platform) isNetworkExtension() bool {
 	return p == PlatformNE || p == PlatformTransparentProxy
 }
@@ -916,9 +924,15 @@ func generateSingBox(
 		}
 		markLineOwnedFlowAddressCorrection(routeRules, dnsConfig)
 	} else {
+		enterpriseServers := enterpriseDNS
+		vpnBoundDomains := collectVPNBoundDomains(profile, scenario)
+		if platform == PlatformWindows && len(vpnBoundDomains) > 0 {
+			// Filled in by libbox from the AnyConnect handshake before start.
+			enterpriseServers = []string{WindowsTunnelDNSSentinel}
+		}
 		dnsConfig = buildDNS(
-			enterpriseDNS,
-			collectVPNBoundDomains(profile, scenario),
+			enterpriseServers,
+			vpnBoundDomains,
 			collectProxyBoundDNSTargets(profile, scenario, subTagMap, validTags),
 			activeMagicDNSTags,
 		)

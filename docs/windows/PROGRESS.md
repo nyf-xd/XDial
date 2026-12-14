@@ -4,6 +4,32 @@
 
 ---
 
+## 2026-12-14（Wintun 客户端可用：出口、DNS、切换、崩溃恢复、打包验证）
+
+**做了什么**
+- 纠正上一轮的无效证据：测试域名解析到 `127.0.0.1/127.0.0.2`，Windows 回环流量不进 TUN，两个 HTTP 标记只是本机监听，不能算接管。改成解析到真实公网 `1.1.1.1`，用假 Shadowsocks 端点是否出现标记来区分直连/代理出口。
+- 适配器发布自己的 DNS `198.18.0.2`，并显式加 `hijack-dns`；数据面提供清缓存接口，切换后清系统和数据面 DNS 缓存。
+- 修复假 SS 端点的读法（首包已带请求体，不能再等第二包）。
+- 崩溃恢复：进程被杀后残留的适配器由下一次启动的 `clearStale` 清掉；服务入口启用退出清理。
+- 修复客户端阻塞点：底层快照把刚装的 `XDial` 网卡也算进去，导致每次连接都报 `underlay changed`。现在从快照排除自有适配器。
+- 新增 `TestWindowsServiceClientLive`：提权服务 + 鉴权管道 + connect/断开，走客户端真实协议。
+
+**证据（均提权实机，日志 `C:\XDial\build\tmp\{all,client,e2e}.log`）**
+- `TestWintunAcceptanceLive` PASS：直连域名真实到达公网（Cloudflare 409/1001），代理域名返回假 SS 标记；`alpha`/`beta` 分别命中两个受控解析器（`203.0.113.11` / `203.0.113.22`）；切换后直连域名改走代理线，反向成立；断开后网卡、路由、DNS 与原有连通性均恢复。
+- `TestWintunExitCleanupLive` PASS：子进程装好入口后被强杀，适配器残留；重启后自动清残留、重新过流量、断开干净。
+- `TestWindowsServiceClientLive` PASS：管道 connect → 网卡就位且 TCP 可达；disconnect → 网卡/路由/DNS 恢复。
+- 打包验证：`XDial-Windows-x64-Preview-v0.0.0-beta.5.zip` 构建 + 冒烟三条 PASS；解包后用 `xdial-service.exe` + `xdial-desktop.exe import/connect/disconnect` 实测：`adapter=True`、`routes=10`、`dns=198.18.0.2`、隧道内解析成功、HTTP 200；断开后 `adapter_after=False`、HTTP 200。
+
+**未验 / 风险**
+- 预览启动器按设计要求非提权（入口会显示未安装），真实使用需提权服务；这与打包 CLI 实测一致。
+- 公司 AnyConnect 实拨、内网域名、真实 SSID 自动切换仍未验。
+- `core/config` 的 `TestRuntimeConfigurationFingerprintPrefixIsPinned` 在 Windows 主机上本就失败（示例用 macOS `.app` 路径），与本轮改动无关。
+
+**下一步**
+- 接公司拨入后验内网分流；补安装脚本与自动升级的实机验收。
+
+---
+
 ## 2026-12-14（续：DNS 分流已分开，切换出口未反转）
 
 **做了什么**

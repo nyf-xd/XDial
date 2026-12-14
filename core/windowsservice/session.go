@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"sync"
@@ -76,6 +77,10 @@ type Options struct {
 	After         func(time.Duration, func()) Timer
 	Maintenance   func() (func(), error)
 	UnderlayScope string
+	// ReportFailure, when set, receives install and switch errors that the
+	// protocol only surfaces as a code. It exists so a host can log the cause
+	// without exposing it to the pipe client.
+	ReportFailure func(error)
 }
 
 // Session owns one service instance. A restart constructs a new Session and
@@ -86,6 +91,7 @@ type Session struct {
 	now           func() int64
 	after         func(time.Duration, func()) Timer
 	maintenance   func() (func(), error)
+	reportFailure func(error)
 	underlayScope string
 	instance      string
 	revision      uint64
@@ -132,7 +138,7 @@ func New(opts Options) (*Session, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Session{
 		ingress: opts.Ingress, readUnderlay: opts.ReadUnderlay, now: now, after: after,
-		maintenance: opts.Maintenance, underlayScope: scope, instance: hex.EncodeToString(nonce),
+		maintenance: opts.Maintenance, reportFailure: opts.ReportFailure, underlayScope: scope, instance: hex.EncodeToString(nonce),
 		controller: recovery.NewConnectionController(), gate: make(chan struct{}, 1), ctx: ctx, cancel: cancel,
 	}
 	s.gate <- struct{}{}
@@ -394,6 +400,7 @@ func (s *Session) connect(ctx context.Context, profile json.RawMessage, identity
 		err = s.ctx.Err()
 	}
 	if err != nil {
+		s.fail("install", err)
 		if lease != nil && s.withdrawLease(lease) != nil {
 			s.lease = lease
 			s.cleanup = true
@@ -443,6 +450,9 @@ func (s *Session) switchProfile(ctx context.Context, profile json.RawMessage, id
 		return CodeSwitchFailed
 	}
 	next, err := s.ingress.CommitSwitch(ctx, candidate)
+	if err != nil {
+		s.fail("switch", err)
+	}
 	if err != nil || next == nil {
 		if errors.Is(err, ErrIngressCleanup) {
 			_ = s.withdraw()
@@ -471,6 +481,13 @@ func (s *Session) rememberScenarios(profile json.RawMessage) {
 	_ = selector.SelectManual(selected)
 	s.scenarios = selector
 	s.condition = ""
+}
+
+func (s *Session) fail(operation string, err error) {
+	if s.reportFailure == nil || err == nil {
+		return
+	}
+	s.reportFailure(fmt.Errorf("%s: %w", operation, err))
 }
 
 func (s *Session) scheduleRetry(delay time.Duration) {

@@ -251,6 +251,12 @@ func (w *WintunIngress) start(ctx context.Context, req IngressRequest) (*wintunR
 	if err = ctx.Err(); err != nil {
 		return nil, err
 	}
+	// A previous run may have died before removing its adapter. Deleting it
+	// here is the crash-recovery path: the next start never inherits a stale
+	// interface, its routes or its adapter DNS.
+	if err = w.clearStale(context.WithoutCancel(ctx)); err != nil {
+		return nil, err
+	}
 	instance := libbox.New(discardCallback{})
 	instance.SetTunOpener(wintunOpener)
 	if err = prepareUnderlay(instance); err != nil {
@@ -337,6 +343,19 @@ type wintunCandidate struct {
 	ingress *WintunIngress
 	plan    wintunPlan
 	closed  bool
+}
+
+func (w *WintunIngress) clearStale(ctx context.Context) error {
+	if _, err := net.InterfaceByName(config.WindowsTUNName); err != nil {
+		return nil
+	}
+	if err := deleteAdapter(config.WindowsTUNName); err != nil {
+		return err
+	}
+	if err := waitAdapterGone(ctx, config.WindowsTUNName); err != nil {
+		return err
+	}
+	return windnsapi.FlushResolverCache()
 }
 
 func (w *WintunIngress) cleanup(ctx context.Context) error {

@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/kafeifei/xdial/core/controlpipe"
 	"golang.org/x/sys/windows"
@@ -82,10 +83,16 @@ func Open(root string) (*Service, error) {
 		}
 	}()
 	service.session, err = New(Options{
-		Ingress:       NewWintunIngress(root),
+		Ingress:       newServiceIngress(root),
 		ReadUnderlay:  readInterfaceUnderlay,
 		Maintenance:   func() (func(), error) { return maintenanceLease(root) },
 		UnderlayScope: "interfaces-only",
+		ReportFailure: func(err error) {
+			if os.Getenv("XDIAL_WINDOWS_TRACE_FAILURES") != "1" {
+				return
+			}
+			_ = os.WriteFile(filepath.Join(root, "failure.log"), []byte(time.Now().Format(time.RFC3339)+" "+err.Error()+"\n"), 0o600)
+		},
 	})
 	if err != nil {
 		return nil, err
@@ -189,4 +196,13 @@ func maintenanceLease(dir string) (func(), error) {
 		return nil, err
 	}
 	return func() { file.Close() }, nil
+}
+
+// newServiceIngress installs the Wintun ingress and enables the product
+// shutdown path: an interrupted service removes its own adapter instead of
+// leaving it for the next start to clear.
+func newServiceIngress(root string) *WintunIngress {
+	ingress := NewWintunIngress(root)
+	ingress.EnableExitCleanup()
+	return ingress
 }

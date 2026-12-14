@@ -8,6 +8,7 @@ import (
 	"sync"
 	"syscall"
 
+	"github.com/kafeifei/xdial/core/config"
 	"golang.org/x/sys/windows"
 )
 
@@ -39,6 +40,12 @@ func readInterfaceUnderlay() (string, error) {
 	}
 	facts := make([]InterfaceFact, 0, len(all))
 	for _, iface := range all {
+		// The ingress's own adapter is not the Underlay. Installing or removing
+		// it must not look like a network change, or every connect would abort
+		// as "underlay changed".
+		if iface.Name == config.WindowsTUNName {
+			continue
+		}
 		addrs, err := iface.Addrs()
 		if err != nil {
 			return "", err

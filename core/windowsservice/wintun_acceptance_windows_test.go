@@ -6,7 +6,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -24,10 +26,14 @@ import (
 // two different controlled resolvers, and Withdraw itself restores the network.
 func TestWintunExitCleanupLive(t *testing.T) {
 	if os.Getenv("XDIAL_WINTUN_EXIT") != "1" {
-		t.Skip("set XDIAL_WINTUN_EXIT=1 to run the interrupted-process recovery")
+		t.Skip("set XDIAL_WINTUN_EXIT=1 to run the crash recovery acceptance")
 	}
-	child := exec.Command(os.Args[0], "-test.run=^TestWintunAcceptanceLive$", "-test.v", "-test.timeout=3m")
-	child.Env = append(os.Environ(), "XDIAL_WINTUN_ACCEPTANCE=1", "XDIAL_WINTUN_EXIT_CLEANUP=1")
+	if _, err := net.InterfaceByName(config.WindowsTUNName); err == nil {
+		t.Fatal("an adapter is already installed before the acceptance started")
+	}
+	ready := filepath.Join(t.TempDir(), "ready")
+	child := exec.Command(os.Args[0], "-test.run=^TestWintunCrashChild$", "-test.timeout=2m")
+	child.Env = append(os.Environ(), "XDIAL_WINTUN_CRASH_CHILD=1", "XDIAL_WINTUN_CRASH_READY="+ready)
 	log, err := os.Create(filepath.Join(t.TempDir(), "child.log"))
 	if err != nil {
 		t.Fatal(err)
@@ -37,30 +43,82 @@ func TestWintunExitCleanupLive(t *testing.T) {
 	if err = child.Start(); err != nil {
 		t.Fatal(err)
 	}
-	deadline := time.Now().Add(30 * time.Second)
+	deadline := time.Now().Add(45 * time.Second)
 	for time.Now().Before(deadline) {
-		if _, err = net.InterfaceByName(config.WindowsTUNName); err == nil {
+		if _, statErr := os.Stat(ready); statErr == nil {
 			break
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
+	if _, statErr := os.Stat(ready); statErr != nil {
+		_ = child.Process.Kill()
+		t.Fatal("child did not install the ingress")
+	}
 	if _, err = net.InterfaceByName(config.WindowsTUNName); err != nil {
 		_ = child.Process.Kill()
-		t.Fatal("child did not install the adapter")
+		t.Fatal("child reported ready without installing the adapter")
 	}
-	if err = child.Process.Signal(os.Interrupt); err != nil {
+	// Abrupt termination: no deferred cleanup, no Withdraw, no signal handler.
+	if err = child.Process.Kill(); err != nil {
 		t.Fatal(err)
 	}
 	_, _ = child.Process.Wait()
-	deadline = time.Now().Add(10 * time.Second)
-	for time.Now().Before(deadline) {
-		if _, err = net.InterfaceByName(config.WindowsTUNName); err != nil {
-			t.Log("killed child removed the adapter through exit cleanup")
-			return
-		}
-		time.Sleep(200 * time.Millisecond)
+	t.Log("child exited abruptly after installing the adapter")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	ingress := NewWintunIngress(t.TempDir())
+	if err = ingress.Probe(ctx); err != nil {
+		t.Fatalf("probe: %v", err)
 	}
-	t.Fatal("killed child left the adapter installed")
+	profile := liveProfile(t)
+	lease, err := ingress.Install(ctx, IngressRequest{Profile: profile, Underlay: "recovery"})
+	if err != nil {
+		t.Fatalf("restart after a crash did not recover: %v", err)
+	}
+	if err = checkAdapter(t, true); err != nil {
+		_ = lease.Withdraw(context.WithoutCancel(ctx))
+		t.Fatal(err)
+	}
+	if err = fetchThroughDataPlane(ctx, "http://1.1.1.1/"); err != nil {
+		_ = lease.Withdraw(context.WithoutCancel(ctx))
+		t.Fatalf("restarted ingress did not carry traffic: %v", err)
+	}
+	t.Log("restart after a crash removed the stale adapter and carried traffic again")
+	if err = lease.Withdraw(ctx); err != nil {
+		t.Fatalf("withdraw: %v", err)
+	}
+	if err = checkAdapter(t, false); err != nil {
+		t.Fatal(err)
+	}
+	if out := run(t, "netsh", "interface", "ipv4", "show", "route"); strings.Contains(out, config.WindowsTUNName) {
+		t.Fatalf("routes left behind: %s", out)
+	}
+	t.Log("recovered ingress withdrew cleanly")
+}
+
+// TestWintunCrashChild installs the real ingress and exits without cleanup so
+// the parent can prove crash recovery. It never runs outside the acceptance.
+func TestWintunCrashChild(t *testing.T) {
+	if os.Getenv("XDIAL_WINTUN_CRASH_CHILD") != "1" {
+		t.Skip("child helper for TestWintunExitCleanupLive")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	ingress := NewWintunIngress(t.TempDir())
+	if err := ingress.Probe(ctx); err != nil {
+		t.Fatalf("probe: %v", err)
+	}
+	if _, err := ingress.Install(ctx, IngressRequest{Profile: liveProfile(t), Underlay: "crash"}); err != nil {
+		t.Fatalf("install: %v", err)
+	}
+	if err := checkAdapter(t, true); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(os.Getenv("XDIAL_WINTUN_CRASH_READY"), []byte("ready"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(2 * time.Minute)
 }
 
 func TestWintunAcceptanceLive(t *testing.T) {
@@ -73,9 +131,7 @@ func TestWintunAcceptanceLive(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	startPublicMarker(t, "127.0.0.1:80", "DIRECT", false)
-	startPublicMarker(t, "127.0.0.2:80", "PROXY", false)
-	proxy := startProxyMarker(t, "PROXY")
+	proxy := startProxyMarker(t, proxyMarker)
 	resolverDirect, directQueries, directNote := startDNS(t, "127.0.0.1")
 	resolverProxy, proxyQueries, proxyNote := startDNS(t, "127.0.0.1")
 
@@ -119,20 +175,20 @@ func TestWintunAcceptanceLive(t *testing.T) {
 
 	dnsNow, _ := execOutput("netsh", "interface", "ipv4", "show", "dnsservers")
 	t.Logf("dns servers while connected:\n%s", dnsNow)
-	body, err := getBody(ctx, "http://direct.xdial.test/")
-	t.Logf("dns queries direct=%d proxy=%d notes %s | %s", directQueries.Load(), proxyQueries.Load(), directNote.Load(), proxyNote.Load())
-	if err != nil || body != "DIRECT" {
-		t.Fatalf("system client direct path: %v %q", err, body)
-	}
-	t.Log("system client reached the direct marker through the ingress")
-	if body, err := getBody(ctx, "http://proxy.xdial.test/"); err != nil || body != "PROXY" {
+	directStatus, directBody, err := fetchStatus(ctx, "http://direct.xdial.test/")
+	if err != nil || strings.Contains(directBody, proxyMarker) {
 		if live := ingress.live; live != nil && live.runtime != nil && live.runtime.box != nil {
-			t.Logf("status %s", live.runtime.box.Status())
 			t.Logf("diagnostics %s", live.runtime.box.Diagnostics())
 		}
-		t.Fatalf("system client proxy path: %v %q", err, body)
+		t.Fatalf("direct name did not exit directly: status=%d err=%v body=%q", directStatus, err, snippet(directBody))
 	}
-	t.Log("system client reached the proxy marker through the ingress")
+	t.Logf("direct name exited directly: status=%d body=%q", directStatus, snippet(directBody))
+	proxyStatus, proxyBody, err := fetchStatus(ctx, "http://proxy.xdial.test/")
+	if err != nil || !strings.Contains(proxyBody, proxyMarker) {
+		t.Fatalf("proxy name did not exit through the proxy line: status=%d err=%v body=%q", proxyStatus, err, snippet(proxyBody))
+	}
+	t.Logf("proxy name exited through the proxy marker: status=%d", proxyStatus)
+	t.Logf("dns queries direct=%d proxy=%d notes %s | %s", directQueries.Load(), proxyQueries.Load(), directNote.Load(), proxyNote.Load())
 
 	if answers := resolveName(t, "alpha.xdial.test"); !containsIP(answers, "203.0.113.11") {
 		t.Fatalf("direct name did not use the direct resolver: %v", answers)
@@ -169,13 +225,13 @@ func TestWintunAcceptanceLive(t *testing.T) {
 		}
 	}
 	directBefore, proxyBefore := directQueries.Load(), proxyQueries.Load()
-	body, err = getBody(ctx, "http://direct.xdial.test/")
-	t.Logf("after switch queries direct=%d proxy=%d notes %s | %s body=%q err=%v", directQueries.Load()-directBefore, proxyQueries.Load()-proxyBefore, directNote.Load(), proxyNote.Load(), body, err)
-	if err != nil || body != "PROXY" {
-		t.Fatalf("after switch the direct name should reach the proxy marker: %v %q", err, body)
+	switchStatus, switchBody, err := fetchStatus(ctx, "http://direct.xdial.test/")
+	t.Logf("after switch queries direct=%d proxy=%d notes %s | %s status=%d err=%v body=%q", directQueries.Load()-directBefore, proxyQueries.Load()-proxyBefore, directNote.Load(), proxyNote.Load(), switchStatus, err, snippet(switchBody))
+	if err != nil || !strings.Contains(switchBody, proxyMarker) {
+		t.Fatalf("after switch the direct name should exit through the proxy line: %v %q", err, snippet(switchBody))
 	}
-	if body, err := getBody(ctx, "http://proxy.xdial.test/"); err != nil || body != "DIRECT" {
-		t.Fatalf("after switch the proxy name should reach the direct marker: %v %q", err, body)
+	if _, secondBody, err := fetchStatus(ctx, "http://proxy.xdial.test/"); err != nil || strings.Contains(secondBody, proxyMarker) {
+		t.Fatalf("after switch the proxy name should exit directly: %v %q", err, snippet(secondBody))
 	}
 	t.Log("switch reversed the observed exits")
 
@@ -192,46 +248,62 @@ func TestWintunAcceptanceLive(t *testing.T) {
 	t.Log("withdraw restored the adapter, routes, DNS and original connectivity")
 }
 
+const proxyMarker = "XDial-Proxy-Exit"
+
 type marker struct {
 	Host string
 	Port int
 }
 
-func startPublicMarker(t *testing.T, address, body string, proxy bool) {
-	t.Helper()
-	listener, err := net.Listen("tcp", address)
-	if err != nil {
-		t.Fatal(err)
+// fetchStatus returns the first response without following a redirect. A 3xx
+// from a public address already proves the flow reached the internet directly.
+func fetchStatus(ctx context.Context, target string) (int, string, error) {
+	client := &http.Client{
+		Timeout: 15 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
 	}
-	t.Cleanup(func() { listener.Close() })
-	go serveMarker(listener, body, proxy)
+	request, err := http.NewRequestWithContext(ctx, http.MethodGet, target, nil)
+	if err != nil {
+		return 0, "", err
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return 0, "", err
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(response.Body, 4096))
+	if err != nil {
+		return response.StatusCode, "", err
+	}
+	return response.StatusCode, string(body), nil
 }
 
-func startMarker(t *testing.T, body string) marker {
-	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:80")
-	if err != nil {
-		t.Fatal(err)
+func snippet(body string) string {
+	body = strings.ReplaceAll(body, "\r", "\\r")
+	body = strings.ReplaceAll(body, "\n", "\\n")
+	if len(body) > 120 {
+		return body[:120] + "..."
 	}
-	t.Cleanup(func() { listener.Close() })
-	go serveMarker(listener, body, false)
-	address := listener.Addr().(*net.TCPAddr)
-	return marker{Host: address.IP.String(), Port: address.Port}
+	return body
 }
 
 func startProxyMarker(t *testing.T, body string) marker {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:8080")
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { listener.Close() })
-	go serveMarker(listener, body, true)
+	go serveMarker(listener, body, true, func(target string) {
+		t.Logf("proxy line requested %s", target)
+	})
 	address := listener.Addr().(*net.TCPAddr)
 	return marker{Host: address.IP.String(), Port: address.Port}
 }
 
-func serveMarker(listener net.Listener, body string, proxy bool) {
+func serveMarker(listener net.Listener, body string, proxy bool, record func(string)) {
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
@@ -239,18 +311,28 @@ func serveMarker(listener net.Listener, body string, proxy bool) {
 		}
 		go func(conn net.Conn) {
 			defer conn.Close()
-			reader := make([]byte, 2048)
+			reader := make([]byte, 4096)
 			n, err := conn.Read(reader)
 			if err != nil || n == 0 {
 				return
 			}
+			payload := reader[:n]
 			if proxy {
-				if _, err = readSocksaddrFrom(reader[:n]); err != nil {
+				used, target, err := readSocksaddrFrom(payload)
+				if err != nil {
 					return
 				}
-				request := make([]byte, 2048)
-				if _, err = conn.Read(request); err != nil {
-					return
+				if record != nil {
+					record(target)
+				}
+				// The first Shadowsocks packet already carries the request
+				// bytes after the target address; waiting for a second packet
+				// would block a client that writes both at once.
+				if len(payload) == used {
+					next := make([]byte, 4096)
+					if n, err = conn.Read(next); err != nil || n == 0 {
+						return
+					}
 				}
 			}
 			fmt.Fprintf(conn, "HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s", len(body), body)
@@ -258,24 +340,26 @@ func serveMarker(listener net.Listener, body string, proxy bool) {
 	}
 }
 
-func readSocksaddrFrom(packet []byte) (int, error) {
+func readSocksaddrFrom(packet []byte) (int, string, error) {
 	if len(packet) < 4 {
-		return 0, os.ErrInvalid
+		return 0, "", os.ErrInvalid
 	}
 	switch packet[0] {
 	case 1:
 		if len(packet) < 7 {
-			return 0, os.ErrInvalid
+			return 0, "", os.ErrInvalid
 		}
-		return 7, nil
+		port := int(packet[5])<<8 | int(packet[6])
+		return 7, net.IP(packet[1:5]).String() + ":" + fmt.Sprint(port), nil
 	case 3:
 		size := int(packet[1])
 		if len(packet) < 2+size+2 {
-			return 0, os.ErrInvalid
+			return 0, "", os.ErrInvalid
 		}
-		return 2 + size + 2, nil
+		port := int(packet[2+size])<<8 | int(packet[3+size])
+		return 2 + size + 2, string(packet[2:2+size]) + ":" + fmt.Sprint(port), nil
 	default:
-		return 0, os.ErrInvalid
+		return 0, "", os.ErrInvalid
 	}
 }
 
@@ -397,10 +481,10 @@ func dnsAnswer(query []byte) []byte {
 		answer = net.ParseIP("203.0.113.11").To4()
 	case "beta.xdial.test":
 		answer = net.ParseIP("203.0.113.22").To4()
-	case "direct.xdial.test":
-		answer = net.ParseIP("127.0.0.1").To4()
-	case "proxy.xdial.test":
-		answer = net.ParseIP("127.0.0.2").To4()
+	case "direct.xdial.test", "proxy.xdial.test":
+		// A real public address: loopback targets bypass the tunnel on Windows,
+		// so they could not prove which line carried the flow.
+		answer = net.ParseIP("1.1.1.1").To4()
 	default:
 		return nil
 	}
@@ -461,8 +545,7 @@ func acceptanceProfile(t *testing.T, proxyHost string, proxyPort int, flipped bo
 		ActiveScenarioID: "one",
 		Lines: []config.Line{
 			{ID: "direct", Name: "direct", Type: config.LineTypeDirect, Enabled: true},
-			{ID: "split", Name: "proxy", Type: config.LineTypeShadowsocks, Enabled: true, SSServer: proxyHost, SSPort: proxyPort, SSMethod: "none", SSPass: "acceptance"},
-			{ID: "web", Name: "web", Type: config.LineTypeShadowsocks, Enabled: true, SSServer: "127.0.0.2", SSPort: 80, SSMethod: "none", SSPass: "acceptance"},
+			{ID: "web", Name: "web", Type: config.LineTypeShadowsocks, Enabled: true, SSServer: proxyHost, SSPort: proxyPort, SSMethod: "none", SSPass: "acceptance"},
 		},
 		RuleSets: []config.RuleSet{
 			{ID: "direct-name", Name: "direct", Type: config.RuleSetTypeManual, Enabled: true, Domains: []string{"direct.xdial.test", "alpha.xdial.test"}},

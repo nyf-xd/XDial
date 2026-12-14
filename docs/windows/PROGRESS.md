@@ -4,6 +4,25 @@
 
 ---
 
+## 2026-12-14（真实 Wi-Fi 补验，未通过）
+
+**做了什么**
+- 位置服务 `lfsvc` 正在运行，当前用户的位置同意是 Allow，但系统级 `ConsentStore\location` 仍是 Deny。
+- 用恢复后的 `ReadConnectedSSID` 实读。没有注入 SSID，也没有把上次的 `injected` 测试当成这次证据。
+
+**证据**
+- `TestReadConnectedSSIDDoesNotFailClosed`：`location permission is off; this is not a missed SSID`。
+- `netsh wlan show interfaces` 仍要求打开 `ms-settings:privacy-location`，`WlanQueryInterface` 返回错误 5。没有读到 SSID，因此没有 `observed` 自动切换。
+
+**未验 / 风险**
+- 真实 Wi-Fi 自动切换仍未验。系统级位置同意保持 Deny 时，不能把“没读到”当成“未连接”，也不能声称场景已随 SSID 切换。
+- `wifi_windows.go` 远程副本曾被截断，已用本地完整版本覆盖工作区；推送前需再核对文件可编译。
+
+**下一步**
+- 把系统级位置同意从 Deny 改为 Allow 后，再读一次真实 SSID，并用 `observed` 跑切换。注入事件继续不算。
+
+---
+
 ## 2026-12-14（KI-09 与自动选场景）
 
 **做了什么**

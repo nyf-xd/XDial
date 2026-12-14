@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -45,6 +46,7 @@ const (
 	idTabSettings = 44
 	idList        = 45
 	idInfo        = 46
+	idExperience  = 47
 
 	bnClicked    = 0
 	cbnSelChange = 1
@@ -150,33 +152,35 @@ var (
 )
 
 type desktopState struct {
-	ctrl          *windowsdesktop.Controller
-	managed       *managedService
-	route         string
-	hwnd          windows.Handle
-	routeLabel    windows.Handle
-	status        windows.Handle
-	detail        windows.Handle
-	profile       windows.Handle
-	scene         windows.Handle
-	server        windows.Handle
-	user          windows.Handle
-	pass          windows.Handle
-	list          windows.Handle
-	info          windows.Handle
-	hint          windows.Handle
-	labelProfile  windows.Handle
-	labelScene    windows.Handle
-	labelServer   windows.Handle
-	labelUser     windows.Handle
-	labelPass     windows.Handle
-	btnConnect    windows.Handle
-	btnDisconnect windows.Handle
-	btnRefresh    windows.Handle
-	btnSave       windows.Handle
-	btnImport     windows.Handle
-	tabs          []windows.Handle
-	page          int
+	ctrl           *windowsdesktop.Controller
+	managed        *managedService
+	route          string
+	hwnd           windows.Handle
+	routeLabel     windows.Handle
+	status         windows.Handle
+	detail         windows.Handle
+	profile        windows.Handle
+	scene          windows.Handle
+	server         windows.Handle
+	user           windows.Handle
+	pass           windows.Handle
+	list           windows.Handle
+	info           windows.Handle
+	hint           windows.Handle
+	labelProfile   windows.Handle
+	labelScene     windows.Handle
+	labelServer    windows.Handle
+	labelUser      windows.Handle
+	labelPass      windows.Handle
+	btnConnect     windows.Handle
+	btnDisconnect  windows.Handle
+	btnRefresh     windows.Handle
+	btnSave        windows.Handle
+	btnImport      windows.Handle
+	btnExperience  windows.Handle
+	experienceNote windows.Handle
+	tabs           []windows.Handle
+	page           int
 }
 
 type wndClassEx struct {
@@ -353,6 +357,12 @@ func runUI(dir string, endpoint windowsdesktop.Endpoint, managed *managedService
 	createChild(hwnd, "BUTTON", "导入 Profile", 16, 286, 140, 30, idImport)
 	desktop.btnImport = lastChild
 
+	// Connect page experience split for routes without a VPN backend.
+	createChild(hwnd, "BUTTON", experienceLabel(route), 16, 230, 320, 34, idExperience)
+	desktop.btnExperience = lastChild
+	createChild(hwnd, "STATIC", experienceNoteText(route), 16, 272, 620, 70, 0)
+	desktop.experienceNote = lastChild
+
 	addTray()
 	procSetTimer.Call(hwnd, 1, 2000, 0)
 	showPage(0)
@@ -440,6 +450,8 @@ func showPage(page int) {
 	showControl(desktop.btnConnect, connect)
 	showControl(desktop.btnDisconnect, connect)
 	showControl(desktop.btnRefresh, connect)
+	showControl(desktop.btnExperience, connect && desktop.route != "wintun")
+	showControl(desktop.experienceNote, connect && desktop.route != "wintun")
 
 	showControl(desktop.list, lines || rules || scenes)
 	showControl(desktop.labelServer, lines)
@@ -536,6 +548,8 @@ func handleCommand(id, notification uintptr) {
 	case idTabSettings:
 		showPage(4)
 		applyView()
+	case idExperience:
+		launchExperience()
 	case idList:
 		if notification == lbnSelChange {
 			handleListSelection()
@@ -684,6 +698,10 @@ func runAction(command, arg string) {
 		case "disconnect":
 			view, err = desktop.ctrl.Disconnect(ctx)
 		case "connect":
+			if desktop.route != "wintun" {
+				view = desktop.ctrl.Snapshot(ctx)
+				break
+			}
 			if desktop.managed != nil {
 				if ensureErr := desktop.managed.Ensure(ctx, nil); ensureErr != nil {
 					err = ensureErr
@@ -707,7 +725,12 @@ func runAction(command, arg string) {
 		default:
 			view, err = desktop.ctrl.Connect(ctx)
 		}
-		code := windowsdesktop.OutcomeCode(view, err)
+		var code string
+		if desktop.route != "wintun" && command == "connect" {
+			code = "vpn_backend_unavailable"
+		} else {
+			code = windowsdesktop.OutcomeCode(view, err)
+		}
 		uiMu.Lock()
 		uiActing = false
 		uiView = view
@@ -935,6 +958,66 @@ var dirtyControls = map[windows.Handle]bool{}
 
 func uiDirty(control windows.Handle) bool { return dirtyControls[control] }
 func markClean(control windows.Handle)    { delete(dirtyControls, control) }
+
+// experienceLabel and experienceEntry keep the independent experience
+// modules separate from VPN connection: the path is compiled in, never read
+// from a writable manifest, and launching uses the normal user token (any
+// elevation is a separate UAC the module itself requests on an explicit click).
+func experienceLabel(route string) string {
+	switch route {
+	case "wfp":
+		return "体验本机应用策略（WFP 独立模块）"
+	case "windivert":
+		return "打开离线分流模拟（离线，仅演示）"
+	default:
+		return ""
+	}
+}
+
+func experienceNoteText(route string) string {
+	switch route {
+	case "wfp":
+		return "本版没有 VPN 后端，不接管流量。上方按钮打开独立 WFP 验证程序（仅按应用阻断测试，不改路由/DNS）。连接 VPN 请使用 XDial Wintun。"
+	case "windivert":
+		return "本版没有 VPN 后端，不接管流量。上方按钮打开独立离线演示（模拟，不抓包、不改路由/DNS）。连接 VPN 请使用 XDial Wintun。"
+	default:
+		return ""
+	}
+}
+
+func experienceEntry(route string) string {
+	switch route {
+	case "wfp":
+		return `C:\Users\tkpdwin\XDial-Experience\wfp\XDial-WFP-体验版.exe`
+	case "windivert":
+		return `C:\Users\tkpdwin\XDial-Experience\windivert\启动-WinDivert体验.cmd`
+	default:
+		return ""
+	}
+}
+
+func launchExperience() {
+	entry := experienceEntry(desktop.route)
+	if entry == "" {
+		return
+	}
+	if _, err := os.Stat(entry); err != nil {
+		uiMu.Lock()
+		uiOutcome = windowsdesktop.Outcome{Action: "experience", Code: "experience_missing"}
+		uiMu.Unlock()
+		procPostMessage.Call(uintptr(desktop.hwnd), wmResult, 0, 0)
+		return
+	}
+	verb, _ := windows.UTF16PtrFromString("open")
+	file, _ := windows.UTF16PtrFromString(entry)
+	dir, _ := windows.UTF16PtrFromString(filepath.Dir(entry))
+	if err := windows.ShellExecute(desktop.hwnd, verb, file, nil, dir, 1); err != nil {
+		uiMu.Lock()
+		uiOutcome = windowsdesktop.Outcome{Action: "experience", Code: "experience_launch_failed"}
+		uiMu.Unlock()
+		procPostMessage.Call(uintptr(desktop.hwnd), wmResult, 0, 0)
+	}
+}
 
 func chooseProfileFile() string {
 	buffer := make([]uint16, 1024)

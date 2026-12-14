@@ -135,7 +135,14 @@ func runCommand(dir string, endpoint windowsdesktop.Endpoint, managed *managedSe
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	defer cancel()
-	if managed != nil && (command == "connect" || command == "switch") {
+	if managed != nil && managed.route != "wintun" && command == "connect" {
+		fmt.Println("vpn_backend_unavailable")
+		if text := windowsdesktop.Explain("vpn_backend_unavailable"); text != "" {
+			fmt.Println(text)
+		}
+		return fmt.Errorf("vpn_backend_unavailable")
+	}
+	if managed != nil && managed.route == "wintun" && (command == "connect" || command == "switch") {
 		if err = managed.Ensure(ctx, nil); err != nil {
 			return err
 		}

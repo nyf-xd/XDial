@@ -24,6 +24,8 @@ func actionName(action string) string {
 		return "保存凭据"
 	case "import":
 		return "导入配置"
+	case "experience":
+		return "打开体验模块"
 	default:
 		return "操作"
 	}

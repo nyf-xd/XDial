@@ -37,3 +37,13 @@
 - WFP、WinDivert 没有独立后端模块，入口只能浏览配置并如实显示不可用；等支线模块接入后重验（不把占位当完成）。
 - GUI 级未单独验证分流细节（依赖上面的数据面验收）；未做按应用分流、真实 AnyConnect 拨号、真实内网域名、SSID 自动切换。
 - Win32 控件外观与 macOS 的视觉主题未完全一致（配色/图标为平台默认）。
+
+## 补交：VPN 连接与独立体验模块分开（v0.0.0-beta.10，commit d1057a0）
+
+- 非 Wintun 路线共用 UI 的「连接」不再尝试启动服务或建网卡：点击后直接返回 `vpn_backend_unavailable`（“此版本没有 VPN 后端，请使用 XDial Wintun 连接 VPN”），状态不会显示已连接。
+- 「连接」页新增各自独立的体验按钮（仅这两版显示，路径编译期固定，不读取可写 manifest、不自动提权、由用户点击后以普通令牌 ShellExecute 打开）：
+  - WFP：「体验本机应用策略（WFP 独立模块）」→ `C:\Users\tkpdwin\XDial-Experience\wfp\XDial-WFP-体验版.exe`。该模块只做按应用 BLOCK 阻断（内置回环测试程序，靠自建测试端点），不改路由/DNS，不是分流或隧道；需要管理员时由模块自己的界面发起正常 UAC。
+  - WinDivert：「打开离线分流模拟（离线，仅演示）」→ `C:\Users\tkpdwin\XDial-Experience\windivert\启动-WinDivert体验.cmd`。支线 manifest 自述 `offline-simulation`：不加载驱动、不抓包、不改路由/DNS，仅体验界面与流程。
+- 公共 UI 仅以独立按钮形式带入这两条支线，不把它们注册成 SystemIngress，不显示为已连接，也不做“Wintun 承载 + 支线策略”的组合版。
+- 实测（`build/tmp/experience-split.log`，从桌面快捷方式进入）：WFP 窗口显示两个操作，点连接后 `adapter=False service_started=False`，点体验按钮打开 `XDial-WFP-体验版`；WinDivert 同样，点击后打开 `xdial-windivert-experience`；两者退出后无我方进程与适配器残留。截图：`wfp-vpn-denied.png`、`windivert-vpn-denied.png`。
+- 未验边界：WFP 真实按应用阻断的全流程由支线自测（本公共 UI 只负责打开固定入口，未代其点按钮/复核证据）；WinDivert 仅离线模拟；两者均不具备独立 VPN 或系统分流能力。WFP 体验模块的浏览器页面需要用户自己操作，公共 UI 不会自动执行其 helper 或提权。

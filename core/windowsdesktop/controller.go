@@ -73,6 +73,12 @@ func Explain(code string) string {
 		return "VPN 服务器、账号或密码无效"
 	case "no_vpn_line":
 		return "当前 Profile 没有 AnyConnect 线路，请先导入公司 Profile"
+	case "vpn_backend_unavailable":
+		return "此版本没有 VPN 后端，请使用 XDial Wintun 连接 VPN"
+	case "experience_missing":
+		return "未找到固定体验入口，请确认 XDial-Experience 目录完整。"
+	case "experience_launch_failed":
+		return "无法启动体验模块，请稍后重试。"
 	case "network_observer_failed":
 		return "系统网络事实无法读取，已停止沿用旧快照"
 	default:

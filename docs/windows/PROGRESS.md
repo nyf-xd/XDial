@@ -4,6 +4,14 @@
 
 ---
 
+## 2026-12-14（体验版补交：VPN 连接与独立体验模块分离）
+
+- 公共 UI 非 Wintun 路线的「连接」不再拉起服务或建网卡，直接返回 `vpn_backend_unavailable`；新增各自独立的体验按钮（WFP：体验本机应用策略 → `XDial-WFP-体验版.exe`；WinDivert：打开离线分流模拟 → `启动-WinDivert体验.cmd`）。路径编译期固定，不解析可写 manifest，不自动提权。
+- 构建 `v0.0.0-beta.10`（commit `d1057a0`），重新部署三路线目录并保留旧包；从桌面快捷方式实测（`build/tmp/experience-split.log`）：两版点连接不建网卡不启服务；体验按钮分别打开 WFP 体验程序与 WinDivert 离线模拟；退出无我方残留。截图 `wfp-vpn-denied.png`、`windivert-vpn-denied.png`。
+- 边界：WFP 仅按应用阻断验证（独立模块，非分流/非隧道）；WinDivert 仅离线模拟；均不作为 SystemIngress、不显示已连接。
+
+---
+
 ## 2026-12-14（体验版：三路线公共 UI 入口）
 
 **做了什么**

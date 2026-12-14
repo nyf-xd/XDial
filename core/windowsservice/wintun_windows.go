@@ -41,9 +41,10 @@ const (
 // transaction (and therefore the deletion) belongs to this ingress. Withdraw
 // stops the data plane, removes the adapter and flushes the resolver cache.
 type WintunIngress struct {
-	root string
-	mu   sync.Mutex
-	live *wintunLease
+	root         string
+	mu           sync.Mutex
+	live         *wintunLease
+	dnsOverrides []config.WindowsDNSOverride
 }
 
 // NewWintunIngress binds the ingress to the service state directory. The
@@ -171,6 +172,18 @@ type wintunPlan struct {
 	engine  string
 }
 
+// SetDNSOverrides replaces generated desktop resolvers for the next plan.
+// Tests use it to point two names at two controlled resolvers. Production
+// leaves it empty.
+func (w *WintunIngress) SetDNSOverrides(overrides []config.WindowsDNSOverride) {
+	if w == nil {
+		return
+	}
+	w.mu.Lock()
+	w.dnsOverrides = append([]config.WindowsDNSOverride(nil), overrides...)
+	w.mu.Unlock()
+}
+
 func (w *WintunIngress) plan(req IngressRequest) (wintunPlan, error) {
 	profile, err := config.ParseRuntimeProfile(req.Profile)
 	if err != nil {
@@ -180,7 +193,10 @@ func (w *WintunIngress) plan(req IngressRequest) (wintunPlan, error) {
 	if err = os.MkdirAll(engine, 0o700); err != nil {
 		return wintunPlan{}, err
 	}
-	rendered, err := config.GenerateSingBoxWindows(profile, engine)
+	w.mu.Lock()
+	overrides := append([]config.WindowsDNSOverride(nil), w.dnsOverrides...)
+	w.mu.Unlock()
+	rendered, err := config.GenerateSingBoxWindowsWithDNS(profile, engine, overrides)
 	if err != nil {
 		return wintunPlan{}, err
 	}

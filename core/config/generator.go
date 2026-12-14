@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/netip"
 	"path"
 	"path/filepath"
@@ -169,11 +170,65 @@ func GenerateSingBoxFor(profile *Profile, socksPort int, vpnServerIP string, pla
 // GenerateSingBoxWindows 生成 Windows 桌面数据面的 sing-box 配置。入口是
 // Wintun + gVisor；DNS 沿用桌面分域语义；AnyConnect 线路走进程内 vpn 出口。
 func GenerateSingBoxWindows(profile *Profile, basePath string) ([]byte, error) {
+	return GenerateSingBoxWindowsWithDNS(profile, basePath, nil)
+}
+
+// WindowsDNSOverride replaces one generated desktop resolver for a test.
+// Address is a numeric IPv4 host. It never accepts a name, so a test cannot
+// send a real internal name to a public resolver by accident.
+type WindowsDNSOverride struct {
+	Tag     string
+	Address string
+	Port    int
+}
+
+func GenerateSingBoxWindowsWithDNS(profile *Profile, basePath string, overrides []WindowsDNSOverride) ([]byte, error) {
 	// filepath, not path: the Windows service passes a drive-letter directory.
 	if basePath == "" || !filepath.IsAbs(basePath) {
 		return nil, fmt.Errorf("windows state directory must be absolute")
 	}
-	return generateSingBox(profile, 0, "", PlatformWindows, basePath, nil, nil, "", nil)
+	rendered, err := generateSingBox(profile, 0, "", PlatformWindows, basePath, nil, nil, "", nil)
+	if err != nil || len(overrides) == 0 {
+		return rendered, err
+	}
+	return applyWindowsDNSOverrides(rendered, overrides)
+}
+
+func applyWindowsDNSOverrides(rendered []byte, overrides []WindowsDNSOverride) ([]byte, error) {
+	var document map[string]interface{}
+	if err := json.Unmarshal(rendered, &document); err != nil {
+		return nil, err
+	}
+	dns, _ := document["dns"].(map[string]interface{})
+	servers, _ := dns["servers"].([]interface{})
+	for _, override := range overrides {
+		ip := net.ParseIP(override.Address).To4()
+		if override.Tag == "" || ip == nil || override.Port <= 0 || override.Port > 65535 {
+			return nil, fmt.Errorf("windows DNS override requires a numeric IPv4 resolver")
+		}
+		replaced := false
+		for _, raw := range servers {
+			server, _ := raw.(map[string]interface{})
+			if server["tag"] != override.Tag {
+				continue
+			}
+			server["type"] = "udp"
+			server["server"] = ip.String()
+			server["server_port"] = override.Port
+			delete(server, "tls")
+			replaced = true
+		}
+		if !replaced {
+			tags := make([]string, 0, len(servers))
+			for _, raw := range servers {
+				server, _ := raw.(map[string]interface{})
+				tag, _ := server["tag"].(string)
+				tags = append(tags, tag)
+			}
+			return nil, fmt.Errorf("windows DNS override %q is not in the generated configuration (have %v)", override.Tag, tags)
+		}
+	}
+	return json.Marshal(document)
 }
 
 func GenerateSingBoxAndroid(profile *Profile, basePath string, systemDNS []string) ([]byte, error) {
@@ -627,6 +682,11 @@ func generateSingBox(
 	routeRules := buildSystemRouteRules(platform == PlatformMacOS)
 	if platform.isNetworkExtension() {
 		routeRules = buildNESystemRouteRules()
+	}
+	if platform == PlatformWindows {
+		routeRules = append([]map[string]interface{}{
+			{"ip_cidr": []string{"198.18.0.2/32"}, "action": "hijack-dns"},
+		}, routeRules...)
 	}
 	ruleSetResources := sbCollectRuleSets(profile, scenario, subTagMap, validTags)
 	neDirectResolverTag := mobileDirectDNSTag
@@ -1189,6 +1249,10 @@ func buildTUNInbound(vpnServerIP string, platform Platform) map[string]interface
 		inbound["auto_route"] = true
 		inbound["strict_route"] = false
 		inbound["stack"] = "gvisor"
+		// The adapter DNS is the address Windows queries. sing-tun installs it.
+		// Setting it explicitly disables sing-box's implicit hijack, so the route
+		// rules keep an explicit hijack-dns action for this address.
+		inbound["dns_address"] = []string{"198.18.0.2"}
 		if vpnServerIP != "" {
 			inbound["route_exclude_address"] = []string{vpnServerIP + "/32"}
 		}

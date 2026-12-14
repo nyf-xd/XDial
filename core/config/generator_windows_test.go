@@ -26,6 +26,10 @@ func TestGenerateSingBoxWindowsRendersWintunIngress(t *testing.T) {
 	if tun["stack"] != "gvisor" || tun["auto_route"] != true || tun["strict_route"] != false {
 		t.Fatalf("windows tun must use gVisor with auto_route and without strict_route: %v", tun)
 	}
+	dnsAddress, _ := tun["dns_address"].([]any)
+	if len(dnsAddress) != 1 || dnsAddress[0] != "198.18.0.2" {
+		t.Fatalf("windows tun must publish its own DNS address: %v", tun["dns_address"])
+	}
 	route := cfg["route"].(map[string]interface{})
 	if route["auto_detect_interface"] != true {
 		t.Fatalf("windows route must auto-detect the underlay: %v", route)

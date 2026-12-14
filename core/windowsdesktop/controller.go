@@ -104,6 +104,8 @@ type View struct {
 	Desired               bool
 	Scenarios             []Scenario
 	Profiles              []ProfileSource
+	Lines                 []LineInfo
+	Rules                 []RuleInfo
 	VPN                   VPNState
 	Code                  string
 	Ingress               string
@@ -187,6 +189,12 @@ func (c *Controller) Snapshot(ctx context.Context) View {
 	view.Scenarios = scenes
 	if profiles, err := c.store.Profiles(); err == nil {
 		view.Profiles = profiles
+	}
+	if lines, err := c.store.Lines(); err == nil {
+		view.Lines = lines
+	}
+	if rules, err := c.store.Rules(); err == nil {
+		view.Rules = rules
 	}
 	if vpn, err := c.store.VPN(); err == nil {
 		view.VPN = vpn

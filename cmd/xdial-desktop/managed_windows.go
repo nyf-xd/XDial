@@ -26,11 +26,10 @@ type managedService struct {
 	pipe     string
 	sid      string
 	exeDir   string
+	route    string
 }
 
-const managedPipe = "xdial-desktop"
-
-func resolveManaged() (*managedService, error) {
+func resolveManaged(route string) (*managedService, error) {
 	identity, err := controlpipe.CurrentIdentity()
 	if err != nil {
 		return nil, err
@@ -49,10 +48,11 @@ func resolveManaged() (*managedService, error) {
 		return nil, err
 	}
 	return &managedService{
-		stateDir: filepath.Join(base, "XDial", "service"),
-		pipe:     managedPipe,
+		stateDir: filepath.Join(base, "XDial", "service-"+route),
+		pipe:     "xdial-desktop-" + route,
 		sid:      identity.UserSID,
 		exeDir:   filepath.Dir(exe),
+		route:    route,
 	}, nil
 }
 
@@ -148,7 +148,7 @@ func (m *managedService) Ensure(ctx context.Context, progress func(string)) erro
 	}
 	verb, _ := windows.UTF16PtrFromString("runas")
 	fileW, _ := windows.UTF16PtrFromString(serviceExe)
-	argsW, _ := windows.UTF16PtrFromString("serve --state \"" + m.stateDir + "\"")
+	argsW, _ := windows.UTF16PtrFromString("serve --state \"" + m.stateDir + "\" --route " + m.route)
 	dirW, _ := windows.UTF16PtrFromString(m.exeDir)
 	if err := windows.ShellExecute(0, verb, fileW, argsW, dirW, windows.SW_HIDE); err != nil {
 		return fmt.Errorf("启动系统服务被拒绝或失败：%w", err)

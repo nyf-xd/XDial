@@ -34,6 +34,7 @@ const (
 	CodeCleanupRequired       = "cleanup_required"
 	CodeIngressInstallFailed  = "ingress_install_failed"
 	CodeSwitchFailed          = "switch_failed"
+	CodeRouteBusy             = "route_busy"
 )
 
 // Mutation is the only accepted control payload. Identity fields are rejected
@@ -77,6 +78,9 @@ type Options struct {
 	After         func(time.Duration, func()) Timer
 	Maintenance   func() (func(), error)
 	UnderlayScope string
+	// RouteLock enforces one connected route per session; the service sets it
+	// so three hand-test entries cannot own traffic at the same time.
+	RouteLock bool
 	// ReportFailure, when set, receives install and switch errors that the
 	// protocol only surfaces as a code. It exists so a host can log the cause
 	// without exposing it to the pipe client.
@@ -92,6 +96,7 @@ type Session struct {
 	after         func(time.Duration, func()) Timer
 	maintenance   func() (func(), error)
 	reportFailure func(error)
+	routeLock     bool
 	underlayScope string
 	instance      string
 	revision      uint64
@@ -138,7 +143,7 @@ func New(opts Options) (*Session, error) {
 	ctx, cancel := context.WithCancel(context.Background())
 	s := &Session{
 		ingress: opts.Ingress, readUnderlay: opts.ReadUnderlay, now: now, after: after,
-		maintenance: opts.Maintenance, reportFailure: opts.ReportFailure, underlayScope: scope, instance: hex.EncodeToString(nonce),
+		maintenance: opts.Maintenance, reportFailure: opts.ReportFailure, routeLock: opts.RouteLock, underlayScope: scope, instance: hex.EncodeToString(nonce),
 		controller: recovery.NewConnectionController(), gate: make(chan struct{}, 1), ctx: ctx, cancel: cancel,
 	}
 	s.gate <- struct{}{}
@@ -385,6 +390,11 @@ func (s *Session) connect(ctx context.Context, profile json.RawMessage, identity
 	}
 	s.profile = append(json.RawMessage(nil), profile...)
 	s.revision++
+	if s.routeLock {
+		if lockErr := acquireActiveRoute(); lockErr != nil {
+			return CodeRouteBusy
+		}
+	}
 	lease, err := s.ingress.Install(ctx, IngressRequest{Profile: s.profile, Underlay: identity})
 	if err == nil {
 		check, readErr := s.readUnderlay()
@@ -400,6 +410,9 @@ func (s *Session) connect(ctx context.Context, profile json.RawMessage, identity
 		err = s.ctx.Err()
 	}
 	if err != nil {
+		if s.routeLock {
+			releaseActiveRoute()
+		}
 		s.fail("install", err)
 		if lease != nil && s.withdrawLease(lease) != nil {
 			s.lease = lease
@@ -532,6 +545,9 @@ func (s *Session) cancelRecovery() {
 
 func (s *Session) disconnect() error {
 	s.cancelRecovery()
+	if s.routeLock {
+		defer releaseActiveRoute()
+	}
 	err := s.withdraw()
 	if cleaner, ok := s.ingress.(pendingCleaner); ok {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

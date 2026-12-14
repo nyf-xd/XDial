@@ -4,6 +4,32 @@
 
 ---
 
+## 2026-12-14（体验版：三路线公共 UI 入口）
+
+**做了什么**
+- 公共 UI（`cmd/xdial-desktop/ui_windows.go`）改为五页：连接（场景下拉、连接/断开/刷新）、线路（只读列表 + AnyConnect 凭据掩码编辑）、规则（只读列表）、场景（列表选择即切换）、设置（Profile 来源下拉、导入 Profile、路线/入口/限制说明）。顶部固定显示「路线：Wintun/WFP/WinDivert · 入口状态」。
+- 窗口数据层新增线路/规则摘要（`View.Lines`、`View.Rules`），不含任何密码。
+- 三路线：`--route wintun|wfp|windivert`；服务每个路线独立状态目录与管道；`windowsservice.OpenRoute` 只给 Wintun 真实入口，WFP/WinDivert 返回 `wfp-absent`/`windivert-absent` 不可用状态（不假装、不静默回退 Wintun）。服务连接时持有命名互斥 `Local\XDial-Active-Route`（`route_busy`），同一时间仅一条路线可连接。
+- 三个独立安装目录与桌面快捷方式：`XDial Wintun`、`XDial WFP`、`XDial WinDivert` → `C:\XDial\build\releases\experience\<route>\app\xdial-desktop.exe`。保留 Beta 6 及原快捷方式。
+- 交接目录 `C:\Users\tkpdwin\XDial-Experience\common\`：`manifest.json`、脱敏截图；`docs/windows/EXPERIENCE.md` 记录与 macOS 的实现对照与差距。
+
+**证据**
+- 构建 `v0.0.0-beta.7`（commit `84a142b`）ZIP 校验 + 冒烟三条 PASS（`build/tmp/experience-smoke.log`）。
+- GUI 端到端（`build/tmp/experience-gui.log`，合成 Profile，持锁）：点「连接」→ 适配器、`routes=10`、适配器 DNS `198.18.0.2`、隧道内解析成功、HTTP 200；场景下拉切到「公司备用」→ 适配器仍在、HTTP 200；点「断开」→ 适配器/路由消失、WiFi DNS 恢复、HTTP 200；关窗 → 进程退出、无服务残留。
+- WFP/WinDivert 入口启动正常（`build/tmp/experience-side-shots.log`），截图显示「后端未接入，不能接管流量」，未创建适配器。
+- 脱敏截图：`build/releases/experience/screenshots/{wintun-disconnected,wintun-connected,wintun-switched,wfp-disconnected,windivert-disconnected}.png`。
+
+**未验 / 风险**
+- WFP 与 WinDivert 后端模块尚未由支线交付（`XDial-Experience` 下暂无 wfp/windivert 内容），入口只能浏览配置并如实显示不可用；不能算独立后端完成。
+- GUI 级只用直连/切换场景验证连通；分流细节仍由 `TestWintunAcceptanceLive` 覆盖。
+- 三路线互斥的跨进程实测受锁占用影响未做，仅代码路径与错误码就绪。
+- 公司 AnyConnect 真实拨号、内网域名、SSID 自动切换仍未验。
+
+**下一步**
+- 收到 WFP / WinDivert 支线模块后接入 `routeIngress` 并分别复测，按路线分别回报。
+
+---
+
 ## 2026-12-14（Beta 5 重测 + Beta 6 可手测：掩码凭据、Profile/场景、按需提权）
 
 **跨线网络测试锁**

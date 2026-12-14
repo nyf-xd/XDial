@@ -31,7 +31,7 @@ func run() error {
 	}
 	args := os.Args[1:]
 	if inService {
-		dir, err := stateDir(args)
+		dir, _, err := stateDir(args)
 		if err != nil {
 			return err
 		}
@@ -42,11 +42,11 @@ func run() error {
 	}
 	op := args[0]
 	if op == "serve" {
-		dir, err := stateDir(args[1:])
+		dir, route, err := stateDir(args[1:])
 		if err != nil {
 			return err
 		}
-		service, err := windowsservice.Open(dir)
+		service, err := windowsservice.OpenRoute(dir, route)
 		if err != nil {
 			return err
 		}
@@ -63,17 +63,18 @@ func run() error {
 	return client(op, args[1:])
 }
 
-func stateDir(args []string) (string, error) {
+func stateDir(args []string) (string, string, error) {
 	flags := flag.NewFlagSet("serve", flag.ContinueOnError)
 	flags.SetOutput(os.Stderr)
 	state := flags.String("state", "", "installer-owned service state directory")
+	route := flags.String("route", "wintun", "hand-test route: wintun, wfp or windivert")
 	if err := flags.Parse(args); err != nil {
-		return "", err
+		return "", "", err
 	}
 	if flags.NArg() != 0 || *state == "" {
-		return "", errors.New("serve requires --state")
+		return "", "", errors.New("serve requires --state")
 	}
-	return *state, nil
+	return *state, *route, nil
 }
 
 func serviceDone() <-chan struct{} {

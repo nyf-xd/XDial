@@ -742,3 +742,71 @@ func (s *Store) SaveVPN(server, username, password string) (string, error) {
 	}
 	return next, nil
 }
+
+// LineInfo is one Line for the common UI. Secrets are never included.
+type LineInfo struct {
+	ID          string
+	Name        string
+	Type        string
+	Enabled     bool
+	Server      string
+	Username    string
+	HasPassword bool
+}
+
+// RuleInfo is one RuleSet summary for the common UI.
+type RuleInfo struct {
+	ID      string
+	Name    string
+	Type    string
+	Enabled bool
+	Domains int
+	CIDRs   int
+	Apps    int
+}
+
+func (s *Store) Lines() ([]LineInfo, error) {
+	runtime, err := s.Runtime()
+	if err != nil {
+		return nil, err
+	}
+	profile, err := config.ParseRuntimeProfile([]byte(runtime))
+	if err != nil {
+		return nil, ErrUnreadable
+	}
+	out := make([]LineInfo, 0, len(profile.Lines))
+	for _, line := range profile.Lines {
+		name := line.Name
+		if name == "" {
+			name = line.ID
+		}
+		out = append(out, LineInfo{
+			ID: line.ID, Name: name, Type: string(line.Type), Enabled: line.Enabled,
+			Server: line.VPNServer, Username: line.VPNUsername, HasPassword: line.VPNPassword != "",
+		})
+	}
+	return out, nil
+}
+
+func (s *Store) Rules() ([]RuleInfo, error) {
+	runtime, err := s.Runtime()
+	if err != nil {
+		return nil, err
+	}
+	profile, err := config.ParseRuntimeProfile([]byte(runtime))
+	if err != nil {
+		return nil, ErrUnreadable
+	}
+	out := make([]RuleInfo, 0, len(profile.RuleSets))
+	for _, rule := range profile.RuleSets {
+		name := rule.Name
+		if name == "" {
+			name = rule.ID
+		}
+		out = append(out, RuleInfo{
+			ID: rule.ID, Name: name, Type: string(rule.Type), Enabled: rule.Enabled,
+			Domains: len(rule.Domains), CIDRs: len(rule.CIDRs), Apps: len(rule.Applications),
+		})
+	}
+	return out, nil
+}

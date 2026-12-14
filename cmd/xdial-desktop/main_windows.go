@@ -26,6 +26,7 @@ func run(args []string) error {
 	pipe := flags.String("pipe", "", "installer-published control pipe name")
 	sid := flags.String("server-sid", "", "installer-published service account SID")
 	dirFlag := flags.String("configuration", "", "user configuration directory")
+	route := flags.String("route", "wintun", "hand-test route: wintun, wfp or windivert")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
@@ -39,6 +40,11 @@ func run(args []string) error {
 		command = rest[0]
 		rest = rest[1:]
 	}
+	switch *route {
+	case "wintun", "wfp", "windivert":
+	default:
+		return fmt.Errorf("unknown route")
+	}
 	if command != "ui" && command != "status" && command != "connect" && command != "disconnect" && command != "switch" && command != "import" && command != "stop" {
 		return fmt.Errorf("unknown command")
 	}
@@ -48,7 +54,7 @@ func run(args []string) error {
 		// Hand-test mode without an installer: a private state directory plus
 		// an elevated service started on demand through a normal UAC consent.
 		var err error
-		if managed, err = resolveManaged(); err != nil {
+		if managed, err = resolveManaged(*route); err != nil {
 			return err
 		}
 		endpoint = managed.Endpoint()
@@ -62,7 +68,7 @@ func run(args []string) error {
 		if len(rest) != 0 {
 			return fmt.Errorf("unexpected argument")
 		}
-		return runUI(dir, endpoint, managed)
+		return runUI(dir, endpoint, managed, *route)
 	case "status", "connect", "disconnect":
 		if len(rest) != 0 {
 			return fmt.Errorf("unexpected argument")

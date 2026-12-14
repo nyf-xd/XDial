@@ -4,6 +4,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -37,12 +38,19 @@ const (
 	idShow        = 20
 	idExit        = 21
 
-	// Control notifications.
+	idTabConnect  = 40
+	idTabLines    = 41
+	idTabRules    = 42
+	idTabScenes   = 43
+	idTabSettings = 44
+	idList        = 45
+	idInfo        = 46
+
 	bnClicked    = 0
 	cbnSelChange = 1
 	enChange     = 0x0300
+	lbnSelChange = 1
 
-	// Window styles.
 	wsOverlapped = 0x00CF0000
 	wsVisible    = 0x10000000
 	wsChild      = 0x40000000
@@ -50,19 +58,21 @@ const (
 	wsVScroll    = 0x00200000
 	wsBorder     = 0x00800000
 
-	// Edit styles.
 	esAutoHScroll = 0x0080
 	esPassword    = 0x0020
 
-	// Combo box styles and messages.
+	lbsNotify      = 0x0001
+	lbResetContent = 0x0184
+	lbAddString    = 0x0180
+	lbSetCurSel    = 0x0186
+	lbGetCurSel    = 0x0188
+
 	cbsDropDownList = 0x0003
 	cbResetContent  = 0x014B
 	cbGetCurSel     = 0x0147
 	cbSetCurSel     = 0x014E
 	cbAddString     = 0x0143
-	cbGetCurSelFail = -1
 
-	// List of tray callback messages.
 	wmLButtonUp     = 0x0202
 	wmLButtonDblClk = 0x0203
 	wmRButtonUp     = 0x0205
@@ -123,7 +133,7 @@ var (
 
 	wndProc = windows.NewCallback(windowProc)
 	desktop desktopState
-	// uiMu guards the fields below; the window thread renders them on wmResult.
+
 	uiMu         sync.Mutex
 	uiRefreshing bool
 	uiActing     bool
@@ -131,9 +141,7 @@ var (
 	uiView       windowsdesktop.View
 	uiOutcome    windowsdesktop.Outcome
 	uiClearPass  bool
-	uiProgress   string
 
-	// UI-thread only state.
 	uiProfiles    []windowsdesktop.ProfileSource
 	uiScenarios   []windowsdesktop.Scenario
 	uiProfileSig  string
@@ -142,16 +150,33 @@ var (
 )
 
 type desktopState struct {
-	ctrl    *windowsdesktop.Controller
-	managed *managedService
-	hwnd    windows.Handle
-	status  windows.Handle
-	detail  windows.Handle
-	profile windows.Handle
-	scene   windows.Handle
-	server  windows.Handle
-	user    windows.Handle
-	pass    windows.Handle
+	ctrl          *windowsdesktop.Controller
+	managed       *managedService
+	route         string
+	hwnd          windows.Handle
+	routeLabel    windows.Handle
+	status        windows.Handle
+	detail        windows.Handle
+	profile       windows.Handle
+	scene         windows.Handle
+	server        windows.Handle
+	user          windows.Handle
+	pass          windows.Handle
+	list          windows.Handle
+	info          windows.Handle
+	hint          windows.Handle
+	labelProfile  windows.Handle
+	labelScene    windows.Handle
+	labelServer   windows.Handle
+	labelUser     windows.Handle
+	labelPass     windows.Handle
+	btnConnect    windows.Handle
+	btnDisconnect windows.Handle
+	btnRefresh    windows.Handle
+	btnSave       windows.Handle
+	btnImport     windows.Handle
+	tabs          []windows.Handle
+	page          int
 }
 
 type wndClassEx struct {
@@ -216,7 +241,34 @@ type openFileName struct {
 	flagsEx       uint32
 }
 
-func runUI(dir string, endpoint windowsdesktop.Endpoint, managed *managedService) error {
+func routeTitle(route string) string {
+	switch route {
+	case "wintun":
+		return "Wintun"
+	case "wfp":
+		return "WFP"
+	case "windivert":
+		return "WinDivert"
+	default:
+		return route
+	}
+}
+
+// routeLimit is the honest capability note for the selected route.
+func routeLimit(route string) string {
+	switch route {
+	case "wintun":
+		return "全流量接管：Wintun 适配器 + sing-box（gVisor），支持域名/IP 分流与 DNS 分流。"
+	case "wfp":
+		return "WFP 用户态策略：后端尚未接入，本入口只能查看或编辑配置，不能接管流量。"
+	case "windivert":
+		return "WinDivert 进程重定向：后端尚未接入，本入口只能查看或编辑配置，不能接管流量。"
+	default:
+		return ""
+	}
+}
+
+func runUI(dir string, endpoint windowsdesktop.Endpoint, managed *managedService, route string) error {
 	runtime.LockOSThread()
 	controller, err := openController(dir, endpoint)
 	if err != nil {
@@ -224,6 +276,8 @@ func runUI(dir string, endpoint windowsdesktop.Endpoint, managed *managedService
 	}
 	desktop.ctrl = controller
 	desktop.managed = managed
+	desktop.route = route
+	desktop.page = 0
 	class, _ := windows.UTF16PtrFromString("XDialDesktop")
 	icon, _, _ := procLoadIcon.Call(0, 32512)
 	cursor, _, _ := procLoadCursor.Call(0, 32512)
@@ -236,36 +290,72 @@ func runUI(dir string, endpoint windowsdesktop.Endpoint, managed *managedService
 	}
 	title, _ := windows.UTF16PtrFromString("XDial")
 	hwnd, _, err := procCreateWindow.Call(0, uintptr(unsafe.Pointer(class)), uintptr(unsafe.Pointer(title)),
-		wsOverlapped|wsVisible, 80, 80, 580, 340, 0, 0, 0, 0)
+		wsOverlapped|wsVisible, 80, 80, 660, 420, 0, 0, 0, 0)
 	if hwnd == 0 {
 		return err
 	}
 	desktop.hwnd = windows.Handle(hwnd)
 
-	createChild(hwnd, "STATIC", "", 16, 12, 540, 22, 0)
+	createChild(hwnd, "STATIC", "", 16, 10, 620, 20, 0)
+	desktop.routeLabel = lastChild
+	createChild(hwnd, "STATIC", "", 16, 32, 620, 22, 0)
 	desktop.status = lastChild
-	createChild(hwnd, "STATIC", "", 16, 36, 540, 48, 0)
+	createChild(hwnd, "STATIC", "", 16, 56, 620, 40, 0)
 	desktop.detail = lastChild
 
-	createChild(hwnd, "STATIC", "Profile", 16, 100, 80, 22, 0)
-	desktop.profile = createCombo(hwnd, 100, 96, 320, 200, idProfileCtl)
-	createChild(hwnd, "STATIC", "场景", 16, 132, 80, 22, 0)
-	desktop.scene = createCombo(hwnd, 100, 128, 320, 200, idScenarioCtl)
+	tabs := []struct {
+		id    uintptr
+		label string
+	}{
+		{idTabConnect, "连接"}, {idTabLines, "线路"}, {idTabRules, "规则"},
+		{idTabScenes, "场景"}, {idTabSettings, "设置"},
+	}
+	for index, tab := range tabs {
+		createChild(hwnd, "BUTTON", tab.label, int32(16+index*124), 104, 116, 30, tab.id)
+		desktop.tabs = append(desktop.tabs, lastChild)
+	}
 
-	createChild(hwnd, "STATIC", "VPN 服务器", 16, 168, 90, 22, 0)
-	desktop.server = createEdit(hwnd, 110, 164, 400, 24, idServer, false)
-	createChild(hwnd, "STATIC", "账号", 16, 200, 90, 22, 0)
-	desktop.user = createEdit(hwnd, 110, 196, 400, 24, idUser, false)
-	createChild(hwnd, "STATIC", "密码", 16, 232, 90, 22, 0)
-	desktop.pass = createEdit(hwnd, 110, 228, 400, 24, idPass, true)
+	// Connect page.
+	createChild(hwnd, "STATIC", "场景", 16, 146, 80, 22, 0)
+	desktop.labelScene = lastChild
+	desktop.scene = createCombo(hwnd, 100, 142, 340, 200, idScenarioCtl)
+	createChild(hwnd, "BUTTON", "连接", 16, 186, 110, 32, idConnect)
+	desktop.btnConnect = lastChild
+	createChild(hwnd, "BUTTON", "断开", 134, 186, 110, 32, idDisconnect)
+	desktop.btnDisconnect = lastChild
+	createChild(hwnd, "BUTTON", "刷新", 252, 186, 110, 32, idRefresh)
+	desktop.btnRefresh = lastChild
 
-	createChild(hwnd, "BUTTON", "保存凭据", 16, 268, 100, 30, idSaveCred)
-	createChild(hwnd, "BUTTON", "导入 Profile", 124, 268, 110, 30, idImport)
-	createChild(hwnd, "BUTTON", "连接", 242, 268, 90, 30, idConnect)
-	createChild(hwnd, "BUTTON", "断开", 340, 268, 90, 30, idDisconnect)
-	createChild(hwnd, "BUTTON", "刷新", 438, 268, 90, 30, idRefresh)
+	// Lines page.
+	desktop.list = createList(hwnd, 16, 142, 330, 160, idList)
+	createChild(hwnd, "STATIC", "VPN 服务器", 360, 142, 140, 20, 0)
+	desktop.labelServer = lastChild
+	desktop.server = createEdit(hwnd, 360, 162, 280, 24, idServer, false)
+	createChild(hwnd, "STATIC", "账号", 360, 192, 140, 20, 0)
+	desktop.labelUser = lastChild
+	desktop.user = createEdit(hwnd, 360, 212, 280, 24, idUser, false)
+	createChild(hwnd, "STATIC", "密码", 360, 242, 140, 20, 0)
+	desktop.labelPass = lastChild
+	desktop.pass = createEdit(hwnd, 360, 262, 280, 24, idPass, true)
+	createChild(hwnd, "BUTTON", "保存凭据", 360, 294, 120, 30, idSaveCred)
+	desktop.btnSave = lastChild
+	createChild(hwnd, "STATIC", "选中 AnyConnect 线路后填写凭据；密码不会回显或写入日志。", 16, 310, 330, 40, 0)
+	desktop.hint = lastChild
+
+	// Rules page (shares the list; hint updates).
+	// Scenes page (shares the list; hint updates).
+	// Settings page.
+	createChild(hwnd, "STATIC", "Profile", 16, 148, 80, 22, 0)
+	desktop.labelProfile = lastChild
+	desktop.profile = createCombo(hwnd, 100, 144, 340, 200, idProfileCtl)
+	createChild(hwnd, "STATIC", "", 16, 184, 620, 90, 0)
+	desktop.info = lastChild
+	createChild(hwnd, "BUTTON", "导入 Profile", 16, 286, 140, 30, idImport)
+	desktop.btnImport = lastChild
+
 	addTray()
 	procSetTimer.Call(hwnd, 1, 2000, 0)
+	showPage(0)
 	refreshWindow()
 	var message msg
 	for {
@@ -314,6 +404,59 @@ func createCombo(parent uintptr, x, y, w, h int32, id uintptr) windows.Handle {
 	return lastChild
 }
 
+func createList(parent uintptr, x, y, w, h int32, id uintptr) windows.Handle {
+	class, _ := windows.UTF16PtrFromString("LISTBOX")
+	style := uintptr(wsChild | wsVisible | wsTabStop | wsBorder | wsVScroll | lbsNotify)
+	child, _, _ := procCreateWindow.Call(0, uintptr(unsafe.Pointer(class)), 0,
+		style, uintptr(x), uintptr(y), uintptr(w), uintptr(h), parent, id, 0, 0)
+	lastChild = windows.Handle(child)
+	return lastChild
+}
+
+func showControl(h windows.Handle, visible bool) {
+	if h == 0 {
+		return
+	}
+	flag := uintptr(swHide)
+	if visible {
+		flag = swShow
+	}
+	procShowWindow.Call(uintptr(h), flag)
+}
+
+// showPage reveals only the controls that belong to the selected page. The
+// route badge, status and tab row stay visible so the effective ingress is
+// always in front of the user.
+func showPage(page int) {
+	desktop.page = page
+	connect := page == 0
+	lines := page == 1
+	rules := page == 2
+	scenes := page == 3
+	settings := page == 4
+
+	showControl(desktop.labelScene, connect)
+	showControl(desktop.scene, connect)
+	showControl(desktop.btnConnect, connect)
+	showControl(desktop.btnDisconnect, connect)
+	showControl(desktop.btnRefresh, connect)
+
+	showControl(desktop.list, lines || rules || scenes)
+	showControl(desktop.labelServer, lines)
+	showControl(desktop.server, lines)
+	showControl(desktop.labelUser, lines)
+	showControl(desktop.user, lines)
+	showControl(desktop.labelPass, lines)
+	showControl(desktop.pass, lines)
+	showControl(desktop.btnSave, lines)
+	showControl(desktop.hint, lines || rules || scenes)
+
+	showControl(desktop.labelProfile, settings)
+	showControl(desktop.profile, settings)
+	showControl(desktop.info, settings)
+	showControl(desktop.btnImport, settings)
+}
+
 func windowProc(hwnd, message, wparam, lparam uintptr) uintptr {
 	switch uint32(message) {
 	case wmCommand:
@@ -338,8 +481,6 @@ func windowProc(hwnd, message, wparam, lparam uintptr) uintptr {
 		procDestroy.Call(hwnd)
 		return 0
 	case wmClose:
-		// Let the background cleanup disconnect and stop the elevated service
-		// before the process exits, so nothing is left behind.
 		procShowWindow.Call(hwnd, swHide)
 		beginShutdown()
 		return 0
@@ -380,6 +521,25 @@ func handleCommand(id, notification uintptr) {
 				runAction("switch", uiScenarios[index].ID)
 			}
 		}
+	case idTabConnect:
+		showPage(0)
+		applyView()
+	case idTabLines:
+		showPage(1)
+		applyView()
+	case idTabRules:
+		showPage(2)
+		applyView()
+	case idTabScenes:
+		showPage(3)
+		applyView()
+	case idTabSettings:
+		showPage(4)
+		applyView()
+	case idList:
+		if notification == lbnSelChange {
+			handleListSelection()
+		}
 	case idServer, idUser, idPass:
 		if notification == enChange && !uiSyncing {
 			var control windows.Handle
@@ -400,6 +560,45 @@ func handleCommand(id, notification uintptr) {
 	case idExit:
 		procShowWindow.Call(uintptr(desktop.hwnd), swHide)
 		beginShutdown()
+	}
+}
+
+func handleListSelection() {
+	index := int(sendMessage(desktop.list, lbGetCurSel, 0, 0))
+	if index < 0 {
+		return
+	}
+	switch desktop.page {
+	case 1:
+		uiMu.Lock()
+		lines := append([]windowsdesktop.LineInfo(nil), uiView.Lines...)
+		uiMu.Unlock()
+		if index >= len(lines) {
+			return
+		}
+		line := lines[index]
+		uiSyncing = true
+		if line.Type == "vpn" {
+			setText(desktop.server, line.Server)
+			setText(desktop.user, line.Username)
+			setText(desktop.pass, "")
+			markClean(desktop.server)
+			markClean(desktop.user)
+			setText(desktop.hint, "正在编辑 "+line.Name+"。密码不会回显；留空表示保留已保存的密码。")
+		} else {
+			setText(desktop.server, "")
+			setText(desktop.user, "")
+			setText(desktop.pass, "")
+			setText(desktop.hint, "该线路不是 AnyConnect，无需账号密码。")
+		}
+		uiSyncing = false
+	case 3:
+		uiMu.Lock()
+		scenes := append([]windowsdesktop.Scenario(nil), uiView.Scenarios...)
+		uiMu.Unlock()
+		if index < len(scenes) && !scenes[index].Active {
+			runAction("switch", scenes[index].ID)
+		}
 	}
 }
 
@@ -434,8 +633,6 @@ func showWindow() {
 	startRefresh()
 }
 
-// showTrayMenu offers the same actions as the window. The menu is modal on the
-// window thread; service calls still run in the background.
 func showTrayMenu() {
 	menu, _, _ := procCreateMenu.Call()
 	if menu == 0 {
@@ -455,7 +652,6 @@ func showTrayMenu() {
 	}
 	var at point
 	procCursorPos.Call(uintptr(unsafe.Pointer(&at)))
-	// Required so the menu closes when the user clicks elsewhere.
 	procForeground.Call(uintptr(desktop.hwnd))
 	chosen, _, _ := procTrackMenu.Call(menu, tpmRightButton|tpmReturnCmd|tpmNoNotify,
 		uintptr(at.X), uintptr(at.Y), 0, uintptr(desktop.hwnd), 0)
@@ -465,8 +661,6 @@ func showTrayMenu() {
 	}
 }
 
-// runAction starts an explicit action even while a periodic refresh is in
-// flight; that refresh result is discarded so it cannot hide the outcome.
 func runAction(command, arg string) {
 	uiMu.Lock()
 	if uiActing || desktop.hwnd == 0 || desktop.ctrl == nil {
@@ -560,8 +754,9 @@ func applyView() {
 	clearPass := uiClearPass
 	uiClearPass = false
 	uiMu.Unlock()
+
+	setText(desktop.routeLabel, "路线："+routeTitle(desktop.route)+" · "+routeIngressState(view))
 	status, detail := windowsdesktop.Present(view, outcome)
-	// When the service is not running yet, tell the user what Connect will do.
 	if outcome.Pending && outcome.Action == "connect" && desktop.managed != nil && !desktop.managed.Running() {
 		detail = "将请求管理员权限启动系统服务（正常 UAC）\n" + detail
 	}
@@ -570,7 +765,98 @@ func applyView() {
 	syncProfiles(view)
 	syncScenarios(view)
 	syncEdits(view, clearPass)
-	updateTray("XDial · " + status)
+	populatePage(view, clearPass)
+	updateTray("XDial · " + routeTitle(desktop.route) + " · " + status)
+}
+
+// routeIngressState reports what actually carries traffic for this route.
+func routeIngressState(view windowsdesktop.View) string {
+	if view.Ingress == "ready" && (view.IngressScope == "wintun" || view.IngressScope == "wfp") {
+		return "入口已就绪（" + view.IngressScope + "）"
+	}
+	switch desktop.route {
+	case "wintun":
+		return "入口未就绪"
+	case "wfp", "windivert":
+		return "后端未接入，不能接管流量"
+	default:
+		return "未知入口"
+	}
+}
+
+func populatePage(view windowsdesktop.View, clearPass bool) {
+	switch desktop.page {
+	case 1:
+		lines := view.Lines
+		sendMessage(desktop.list, lbResetContent, 0, 0)
+		for _, line := range lines {
+			state := "启用"
+			if !line.Enabled {
+				state = "停用"
+			}
+			label := fmt.Sprintf("%s · %s · %s", line.Name, line.Type, state)
+			if line.Type == "vpn" && line.HasPassword {
+				label += " · 凭据已保存"
+			}
+			addListItem(label)
+		}
+		if len(lines) == 0 {
+			addListItem("线路为空：请在设置页导入 Profile")
+		}
+		setText(desktop.hint, "选中 AnyConnect 线路后填写凭据；密码不会回显或写入日志。")
+	case 2:
+		sendMessage(desktop.list, lbResetContent, 0, 0)
+		for _, rule := range view.Rules {
+			state := "启用"
+			if !rule.Enabled {
+				state = "停用"
+			}
+			addListItem(fmt.Sprintf("%s · %s · %s · 域名 %d / IP %d / 应用 %d", rule.Name, rule.Type, state, rule.Domains, rule.CIDRs, rule.Apps))
+		}
+		if len(view.Rules) == 0 {
+			addListItem("规则为空：请在设置页导入 Profile")
+		}
+		setText(desktop.hint, "Windows 本期按域名/IP 分流；应用规则在生成配置时会被拒绝。")
+	case 3:
+		sendMessage(desktop.list, lbResetContent, 0, 0)
+		for _, scene := range view.Scenarios {
+			label := scene.Name
+			if scene.Active {
+				label += "（当前）"
+			}
+			addListItem(label)
+		}
+		if len(view.Scenarios) == 0 {
+			addListItem("没有场景：请先在设置页导入 Profile")
+		}
+		setText(desktop.hint, "选择其他场景即提交切换；已连接时会走切换事务。")
+	case 4:
+		setText(desktop.info, settingsText(view))
+	}
+	_ = clearPass
+}
+
+func settingsText(view windowsdesktop.View) string {
+	lines := []string{
+		"版本：XDial " + routeTitle(desktop.route) + "（体验版）",
+		"路线：" + routeTitle(desktop.route) + "　" + routeLimit(desktop.route),
+		"入口状态：" + routeIngressState(view) + "（scope=" + emptyDash(view.IngressScope) + "）",
+		"Windows 差异：无按应用分流；AnyConnect 仅账号/密码（无 2FA）；托盘与窗口为原生 Win32。",
+		"测试配置与真实配置隔离：本机测试使用独立配置目录与合成数据，不接触公司真实凭据。",
+	}
+	return strings.Join(lines, "\n")
+}
+
+func emptyDash(value string) string {
+	if value == "" {
+		return "-"
+	}
+	return value
+}
+
+func addListItem(text string) {
+	ptr, _ := windows.UTF16PtrFromString(text)
+	sendMessage(desktop.list, lbAddString, 0, uintptr(unsafe.Pointer(ptr)))
 }
 
 func syncProfiles(view windowsdesktop.View) {
@@ -645,8 +931,6 @@ func syncEdits(view windowsdesktop.View, clearPass bool) {
 	}
 }
 
-// uiDirty tracks fields edited since the last successful save so a background
-// refresh does not overwrite typing.
 var dirtyControls = map[windows.Handle]bool{}
 
 func uiDirty(control windows.Handle) bool { return dirtyControls[control] }

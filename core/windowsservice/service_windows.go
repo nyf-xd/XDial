@@ -37,7 +37,19 @@ type Service struct {
 // Open reads installer-owned policy, locks the state directory, and exposes the
 // authenticated pipe. It stays disconnected. A missing or unprotected policy
 // refuses startup instead of inventing an admission rule.
+// OpenRoute starts the service for one hand-test route. Only the Wintun route
+// has a system ingress in this build; the others report an explicit absent
+// scope instead of pretending to carry traffic.
+func OpenRoute(root, route string) (*Service, error) {
+	return openWithIngress(root, routeIngress(root, route))
+}
+
 func Open(root string) (*Service, error) {
+	return OpenRoute(root, "wintun")
+}
+
+func openWithIngress(root string, ingress SystemIngress) (*Service, error) {
+	enableExitCleanup(ingress)
 	if !filepath.IsAbs(root) {
 		return nil, errors.New("state directory must be absolute")
 	}
@@ -84,10 +96,11 @@ func Open(root string) (*Service, error) {
 		}
 	}()
 	service.session, err = New(Options{
-		Ingress:       newServiceIngress(root),
+		Ingress:       ingress,
 		ReadUnderlay:  readInterfaceUnderlay,
 		Maintenance:   func() (func(), error) { return maintenanceLease(root) },
 		UnderlayScope: "interfaces-only",
+		RouteLock:     true,
 		ReportFailure: func(err error) {
 			if os.Getenv("XDIAL_WINDOWS_TRACE_FAILURES") != "1" {
 				return
@@ -224,4 +237,12 @@ func newServiceIngress(root string) *WintunIngress {
 	ingress := NewWintunIngress(root)
 	ingress.EnableExitCleanup()
 	return ingress
+}
+
+// enableExitCleanup turns on the Wintun shutdown path when this route owns an
+// adapter. Unavailable routes have nothing to clean.
+func enableExitCleanup(ingress SystemIngress) {
+	if wintun, ok := ingress.(*WintunIngress); ok {
+		wintun.EnableExitCleanup()
+	}
 }

@@ -64,11 +64,35 @@ func ReadConnectedSSID() (string, error) {
 	}
 	defer wlanCloseHandle.Call(uintptr(handle), 0)
 
-	var listPtr uintpr
+	var listPtr uintptr
 	ret, _, callErr = wlanEnumInterfaces.Call(uintptr(handle), 0, uintptr(unsafe.Pointer(&listPtr)))
 	if ret != 0 {
-		}¥˜…±±ÉÈ€„ôÝ¥¹‘½ÝÌ¹II=I}MUMLì($$%É•ÑÕÉ¸€ˆˆ°…±±ÉÈ($%ô($%É•ÑÕÉ¸€ˆˆ°Ý¥¹‘½ÝÌ¹ÉÉ¹¼¡É•Ð¤(%ô(%¥˜±¥ÍÑAÑÈ€ôô€Àì($%É•ÑÕÉ¸€ˆˆ°¹¥°(%ô(%‘•™•ÈÝ±…¹É••5•µ½Éä¹…±°¡±¥ÍÑAÑÈ¤((%½Õ¹Ð€èô€¨ ©Õ¥¹ÐÌÈ¤¡Õ¹Í…™”¹A½¥¹Ñ•È¡±¥ÍÑAÑÈ¤¤(%¥˜½Õ¹Ð€ôô€Àñð½Õ¹Ð€ø€ØÐì($%É•ÑÕÉ¸€ˆˆ°¹¥°(%ô(%™¥ÉÍÐ€èô±¥ÍÑAÑÈ€¬Õ¹Í…™”¹M¥é•½˜¡Õ¥¹ÐØÐ À¤¤(%ÍÑÉ¥‘”€èôÕ¹Í…™”¹M¥é•½˜¡Ý±…¹%¹Ñ•É™…•%¹™½íô¤(%™½È¤€èôÕ¥¹ÐÌÈ À¤ì¤€ð½Õ¹Ðì¤¬¬ì($%¥¹™¼€èô€ ©Ý±…¹%¹Ñ•É™…•%¹™¼¤¡Õ¹Í…™”¹A½¥¹Ñ•È¡™¥ÉÍÐ€¬Õ¥¹ÑÁÑÈ¡¤¤©ÍÑÉ¥‘”¤¤($%ö–b–æfòç7FFRÒvÆä–çFW&f6T6öææV7FVB° –6öçF–çVP —Ð –æÖRÂW'"£ÒVW'”6öææV7FVE54”B††æFÆRÂf–æfòæwV–B —ÚYˆ\œ›ÜœË’\Ê\œ‹Ú[™ÝÜË‘T”“Ô—ÐPÐÑTÔ×ÑS’QQ
-HÂ‚BB\™]\›ˆˆ‹\œ”ÔÒQ\›Z\ÜÚ[Û‚‚B_B‚B_if err != nil {
+		if callErr != windows.ERROR_SUCCESS {
+			return "", callErr
+		}
+		return "", windows.Errno(ret)
+	}
+	if listPtr == 0 {
+		return "", nil
+	}
+	defer wlanFreeMemory.Call(listPtr)
+
+	count := *(*uint32)(unsafe.Pointer(listPtr))
+	if count == 0 || count > 64 {
+		return "", nil
+	}
+	first := listPtr + unsafe.Sizeof(uint64(0))
+	stride := unsafe.Sizeof(wlanInterfaceInfo{})
+	for i := uint32(0); i < count; i++ {
+		info := (*wlanInterfaceInfo)(unsafe.Pointer(first + uintptr(i)*stride))
+		if info.state != wlanInterfaceConnected {
+			continue
+		}
+		name, err := queryConnectedSSID(handle, &info.guid)
+		if errors.Is(err, windows.ERROR_ACCESS_DENIED) {
+			return "", ErrSSIDPermission
+		}
+		if err != nil {
 			return "", err
 		}
 		if name != "" {
@@ -81,7 +105,7 @@ HÂ‚BB\™]\›ˆˆ‹\œ”ÔÒQ\›Z\ÜÚ[Û‚‚B_B‚B_if err != nil {
 func queryConnectedSSID(handle windows.Handle, guid *windows.GUID) (string, error) {
 	var data uintptr
 	var size uint32
-		ret, _, callErr := wlanQueryInterface.Call(
+	ret, _, callErr := wlanQueryInterface.Call(
 		uintptr(handle),
 		uintptr(unsafe.Pointer(guid)),
 		uintptr(wlanIntfOpcodeCurrentConn),

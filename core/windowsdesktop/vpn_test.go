@@ -164,3 +164,68 @@ func TestSelectProfilePersistsSelection(t *testing.T) {
 		}
 	}
 }
+
+// A company document whose active scenario sends everything through the
+// AnyConnect line, without saved credentials yet.
+const syntheticVPNScenarioDocument = `{
+  "outbounds":[{"type":"direct","tag":"direct"}],
+  "route":{"final":"direct"},
+  "xdial":{
+    "schema_version":1,
+    "adapter_lines":[{"id":"company-vpn","name":"公司 VPN","type":"vpn","enabled":true,"vpn_server":"vpn.example.test"}],
+    "scenarios":[{"id":"company","name":"公司","route":{"final":"company-vpn"}}]
+  }
+}`
+
+func TestConnectRequiresVPNCredentialsAndExplains(t *testing.T) {
+	store, _, _ := syntheticStore(t)
+	fake := &fakeService{status: Status{Instance: "inst", Revision: 1, Connection: json.RawMessage(`{"desired":false,"phase":"disconnected"}`), Ingress: "ready", IngressScope: "wintun"}}
+	fake.onCall = func(op, profile string) (string, Status) { return "ok", fake.status }
+	controller := New(store, fake)
+	if _, err := controller.Import(context.Background(), syntheticVPNScenarioDocument, "公司配置"); err != nil {
+		t.Fatal(err)
+	}
+	// The existing library keeps its default scenario active; the user picks
+	// the imported company scenario before connecting.
+	scenes, err := store.Scenarios()
+	if err != nil {
+		t.Fatal(err)
+	}
+	companyID := ""
+	for _, scene := range scenes {
+		if scene.ID != "default" && scene.ID != "scenario-default" && scene.Name != "默认场景" {
+			companyID = scene.ID
+		}
+	}
+	if companyID == "" {
+		t.Fatalf("imported company scenario missing: %+v", scenes)
+	}
+	if _, err = controller.SelectScenario(context.Background(), companyID); err != nil {
+		t.Fatal(err)
+	}
+	_, err = controller.Connect(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "vpn_credentials_missing") {
+		t.Fatalf("connect without vpn credentials = %v, want vpn_credentials_missing", err)
+	}
+	for _, op := range fake.ops {
+		if op == "connect" {
+			t.Fatal("service connect was called although credentials are missing")
+		}
+	}
+	if _, err = controller.SaveVPN(context.Background(), "vpn.example.test", "alice", "synthetic-pw"); err != nil {
+		t.Fatal(err)
+	}
+	fake.ops = nil
+	if _, err = controller.Connect(context.Background()); err != nil {
+		t.Fatalf("connect after saving credentials: %v", err)
+	}
+	found := false
+	for _, op := range fake.ops {
+		if op == "connect" {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("connect did not reach the service after credentials were saved")
+	}
+}

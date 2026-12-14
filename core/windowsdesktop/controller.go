@@ -73,6 +73,8 @@ func Explain(code string) string {
 		return "VPN 服务器、账号或密码无效"
 	case "no_vpn_line":
 		return "当前 Profile 没有 AnyConnect 线路，请先导入公司 Profile"
+	case "vpn_credentials_missing":
+		return "公司 VPN 还缺凭据：请到「线路」页填写 VPN 服务器、账号和密码并保存后再连接。"
 	case "vpn_backend_unavailable":
 		return "此版本没有 VPN 后端，请使用 XDial Wintun 连接 VPN"
 	case "experience_missing":
@@ -207,6 +209,9 @@ func (c *Controller) Snapshot(ctx context.Context) View {
 	} else if errors.Is(err, ErrNoVPNLine) {
 		view.VPN = VPNState{}
 	}
+	if uses, complete := c.store.VPNRequirement(); uses && !complete {
+		view.VPN.Required = true
+	}
 	if c.service == nil {
 		return view
 	}
@@ -242,6 +247,9 @@ func (c *Controller) Connect(ctx context.Context) (View, error) {
 	}
 	if !active {
 		return c.fail(ErrNoScenario)
+	}
+	if usesVPN, complete := c.store.VPNRequirement(); usesVPN && !complete {
+		return c.fail(&OpError{Code: "vpn_credentials_missing", Err: errors.New("anyconnect server, username or password is missing")})
 	}
 	return c.mutate(ctx, "connect", runtime)
 }
@@ -351,6 +359,23 @@ func (c *Controller) fail(err error) (View, error) {
 		if scenes, sceneErr := c.store.Scenarios(); sceneErr == nil {
 			view.Scenarios = scenes
 			view.Phase = "disconnected"
+		}
+		if profiles, err := c.store.Profiles(); err == nil {
+			view.Profiles = profiles
+		}
+		if lines, err := c.store.Lines(); err == nil {
+			view.Lines = lines
+		}
+		if rules, err := c.store.Rules(); err == nil {
+			view.Rules = rules
+		}
+		if vpn, err := c.store.VPN(); err == nil {
+			view.VPN = vpn
+		} else if errors.Is(err, ErrNoVPNLine) {
+			view.VPN = VPNState{}
+		}
+		if uses, complete := c.store.VPNRequirement(); uses && !complete {
+			view.VPN.Required = true
 		}
 	}
 	var op *OpError

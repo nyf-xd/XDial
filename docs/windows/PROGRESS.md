@@ -4,6 +4,14 @@
 
 ---
 
+## 2026-12-14（AnyConnect 导入/凭据提示离线回归 + 后端接线缺口）
+
+- UI：导入公司 Profile 后自动跳到线路页；活动场景使用 AnyConnect 但缺凭据时常驻提示；点连接在 UAC 前拦截并显示 `vpn_credentials_missing`（不启服务、不建网卡）；修复下拉选中项不同步、报错后列表丢失。合成 Profile 离线回归通过（`build/tmp/experience-vpnhint.log`），版本 `v0.0.0-beta.14`（commit `79ba884`）。
+- 发现真实拨入阻塞：`WintunIngress.start()` 只调 `libbox.StartStandalone`，未在活动场景为 AnyConnect 时调用 `libbox.Start(server,user,pass,config)`，`vpn` 出站无隧道桥；`GenerateSingBoxWindows` 未传入企业 DNS（内网域名会落到公共解析）。需接入后用真实公司网关验证，未做真实拨号。
+- 本机仍无公司受信 Profile（用户库只有默认直连配置），未取锁、未联网、未读凭据。
+
+---
+
 ## 2026-12-14（体验版补交：VPN 连接与独立体验模块分离）
 
 - 公共 UI 非 Wintun 路线的「连接」不再拉起服务或建网卡，直接返回 `vpn_backend_unavailable`；新增各自独立的体验按钮（WFP：体验本机应用策略 → `XDial-WFP-体验版.exe`；WinDivert：打开离线分流模拟 → `启动-WinDivert体验.cmd`）。路径编译期固定，不解析可写 manifest，不自动提权。

@@ -47,3 +47,17 @@
 - 公共 UI 仅以独立按钮形式带入这两条支线，不把它们注册成 SystemIngress，不显示为已连接，也不做“Wintun 承载 + 支线策略”的组合版。
 - 实测（`build/tmp/experience-split.log`，从桌面快捷方式进入）：WFP 窗口显示两个操作，点连接后 `adapter=False service_started=False`，点体验按钮打开 `XDial-WFP-体验版`；WinDivert 同样，点击后打开 `xdial-windivert-experience`；两者退出后无我方进程与适配器残留。截图：`wfp-vpn-denied.png`、`windivert-vpn-denied.png`。
 - 未验边界：WFP 真实按应用阻断的全流程由支线自测（本公共 UI 只负责打开固定入口，未代其点按钮/复核证据）；WinDivert 仅离线模拟；两者均不具备独立 VPN 或系统分流能力。WFP 体验模块的浏览器页面需要用户自己操作，公共 UI 不会自动执行其 helper 或提权。
+
+## 补交：AnyConnect 缺配置提示与导入回归（v0.0.0-beta.14，commit 79ba884）
+
+- 导入公司 Profile（`xdial.adapter_lines` 带 AnyConnect 线路）成功后自动跳到「线路」页；选中 AnyConnect 线路会带出已保存的服务器/账号（密码不回显）。
+- 「连接」页在活动场景需要 AnyConnect 但缺服务器/账号/密码时常驻提示“尚未填写 AnyConnect 凭据：请到「线路」页填写 VPN 服务器、账号、密码并保存后再连接。”
+- 点「连接」时在拉起管理员服务（UAC）之前就先检查凭据缺口：返回 `vpn_credentials_missing` 并给出说明，不启动服务、不建网卡、不显示已连接。`xdial-desktop` 的 CLI 也经 `Controller.Connect` 返回同一错误。
+- 修复：场景/Profile 下拉框在选中项变化后不同步；报错后视图丢失线路/规则/场景列表。
+- 离线回归（合成 Profile、无真实信息，`build/tmp/experience-vpnhint.log`）：导入`缺密码的 VPN 场景`→选择公司场景→提示出现、下拉选中项正确→点连接报 `vpn_credentials_missing`（adapter=False、service_started=False）→线路页选中 VPN 线路（服务器=示例值）→填入合成账号/密码保存（密码框清空）→提示消失。截图：`wintun-vpn-missing-hint.png`、`wintun-vpn-missing-denied.png`。
+
+### 真实 AnyConnect 拨入尚缺的后端接线（阻塞，非配置问题）
+
+- `core/windowsservice/wintun_windows.go` 的 `start()` 只用 `libbox.StartStandalone(config)` 启动数据面，从未调用 `libbox.Start(server, username, password, config)`。当活动场景引用 AnyConnect 线路时，生成的 `vpn` 出站需要进程内 AnyConnect 隧道桥（`vpn_outbound.go` 找不到 `anyConnectLineRuntime` 会直接报错），因此即使导入公司 Profile 并保存凭据，Wintun 数据面也无法真正建立 AnyConnect 会话。
+- Windows 生成路径 `GenerateSingBoxWindows` 没有传入企业 DNS（macOS 桌面从 VPN 握手后的 DNS 列表生成 `enterprise-dns` 规则）。在补上之前，绑定到 VPN 的企业域名会落到公共解析器，不能用于内网办公验收（也不能按设计防止内网名外泄）。
+- 这两项需要在获得可信公司 Profile/网关后用真实拨入验证，不能仅靠合成样例宣布可用。

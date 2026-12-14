@@ -47,6 +47,7 @@ const (
 	idList        = 45
 	idInfo        = 46
 	idExperience  = 47
+	idVPNHint     = 48
 
 	bnClicked    = 0
 	cbnSelChange = 1
@@ -143,6 +144,7 @@ var (
 	uiView       windowsdesktop.View
 	uiOutcome    windowsdesktop.Outcome
 	uiClearPass  bool
+	uiGotoLines  bool
 
 	uiProfiles    []windowsdesktop.ProfileSource
 	uiScenarios   []windowsdesktop.Scenario
@@ -179,6 +181,7 @@ type desktopState struct {
 	btnImport      windows.Handle
 	btnExperience  windows.Handle
 	experienceNote windows.Handle
+	vpnHint        windows.Handle
 	tabs           []windows.Handle
 	page           int
 }
@@ -362,6 +365,8 @@ func runUI(dir string, endpoint windowsdesktop.Endpoint, managed *managedService
 	desktop.btnExperience = lastChild
 	createChild(hwnd, "STATIC", experienceNoteText(route), 16, 272, 620, 70, 0)
 	desktop.experienceNote = lastChild
+	createChild(hwnd, "STATIC", "", 16, 230, 620, 40, idVPNHint)
+	desktop.vpnHint = lastChild
 
 	addTray()
 	procSetTimer.Call(hwnd, 1, 2000, 0)
@@ -452,6 +457,7 @@ func showPage(page int) {
 	showControl(desktop.btnRefresh, connect)
 	showControl(desktop.btnExperience, connect && desktop.route != "wintun")
 	showControl(desktop.experienceNote, connect && desktop.route != "wintun")
+	showControl(desktop.vpnHint, connect && desktop.route == "wintun")
 
 	showControl(desktop.list, lines || rules || scenes)
 	showControl(desktop.labelServer, lines)
@@ -694,12 +700,18 @@ func runAction(command, arg string) {
 		defer cancel()
 		var view windowsdesktop.View
 		var err error
+		forcedCode := ""
 		switch command {
 		case "disconnect":
 			view, err = desktop.ctrl.Disconnect(ctx)
 		case "connect":
 			if desktop.route != "wintun" {
 				view = desktop.ctrl.Snapshot(ctx)
+				break
+			}
+			if snap := desktop.ctrl.Snapshot(ctx); snap.VPN.Required {
+				view = snap
+				forcedCode = "vpn_credentials_missing"
 				break
 			}
 			if desktop.managed != nil {
@@ -726,9 +738,12 @@ func runAction(command, arg string) {
 			view, err = desktop.ctrl.Connect(ctx)
 		}
 		var code string
-		if desktop.route != "wintun" && command == "connect" {
+		switch {
+		case forcedCode != "":
+			code = forcedCode
+		case desktop.route != "wintun" && command == "connect":
 			code = "vpn_backend_unavailable"
-		} else {
+		default:
 			code = windowsdesktop.OutcomeCode(view, err)
 		}
 		uiMu.Lock()
@@ -737,6 +752,9 @@ func runAction(command, arg string) {
 		uiOutcome = windowsdesktop.Outcome{Action: command, Code: code}
 		if command == "save" && code == "" {
 			uiClearPass = true
+		}
+		if command == "import" && code == "" && view.VPN.Available {
+			uiGotoLines = true
 		}
 		uiMu.Unlock()
 		procPostMessage.Call(uintptr(desktop.hwnd), wmResult, 0, 0)
@@ -776,7 +794,12 @@ func applyView() {
 	view, outcome := uiView, uiOutcome
 	clearPass := uiClearPass
 	uiClearPass = false
+	gotoLines := uiGotoLines
+	uiGotoLines = false
 	uiMu.Unlock()
+	if gotoLines {
+		showPage(1)
+	}
 
 	setText(desktop.routeLabel, "路线："+routeTitle(desktop.route)+" · "+routeIngressState(view))
 	status, detail := windowsdesktop.Present(view, outcome)
@@ -788,6 +811,7 @@ func applyView() {
 	syncProfiles(view)
 	syncScenarios(view)
 	syncEdits(view, clearPass)
+	updateVPNHint(view)
 	populatePage(view, clearPass)
 	updateTray("XDial · " + routeTitle(desktop.route) + " · " + status)
 }
@@ -892,9 +916,9 @@ func syncProfiles(view windowsdesktop.View) {
 	}
 	uiSyncing = true
 	defer func() { uiSyncing = false }()
+	uiProfiles = append([]windowsdesktop.ProfileSource(nil), view.Profiles...)
 	if signature.String() != uiProfileSig {
 		uiProfileSig = signature.String()
-		uiProfiles = append([]windowsdesktop.ProfileSource(nil), view.Profiles...)
 		sendMessage(desktop.profile, cbResetContent, 0, 0)
 		for _, profile := range uiProfiles {
 			text, _ := windows.UTF16PtrFromString(profile.Name)
@@ -918,9 +942,9 @@ func syncScenarios(view windowsdesktop.View) {
 		signature.WriteString(scene.Name)
 		signature.WriteString("\x00")
 	}
+	uiScenarios = append([]windowsdesktop.Scenario(nil), view.Scenarios...)
 	if signature.String() != uiScenarioSig {
 		uiScenarioSig = signature.String()
-		uiScenarios = append([]windowsdesktop.Scenario(nil), view.Scenarios...)
 		sendMessage(desktop.scene, cbResetContent, 0, 0)
 		for _, scene := range uiScenarios {
 			text, _ := windows.UTF16PtrFromString(scene.Name)
@@ -1017,6 +1041,20 @@ func launchExperience() {
 		uiMu.Unlock()
 		procPostMessage.Call(uintptr(desktop.hwnd), wmResult, 0, 0)
 	}
+}
+
+// updateVPNHint points at the one missing step when the active scenario needs
+// AnyConnect credentials that are not saved yet. It never shows a value.
+func updateVPNHint(view windowsdesktop.View) {
+	if desktop.route != "wintun" {
+		return
+	}
+	missing := view.VPN.Available && view.VPN.Required
+	if !missing {
+		setText(desktop.vpnHint, "")
+		return
+	}
+	setText(desktop.vpnHint, "尚未填写 AnyConnect 凭据：请到「线路」页填写 VPN 服务器、账号、密码并保存后再连接。")
 }
 
 func chooseProfileFile() string {

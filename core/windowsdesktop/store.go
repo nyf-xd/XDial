@@ -520,6 +520,9 @@ type VPNState struct {
 	Server      string
 	Username    string
 	HasPassword bool
+	// Required is true when the active scenario routes through AnyConnect and
+	// the line still lacks a server, username or password.
+	Required bool
 }
 
 var ErrNoVPNLine = errors.New("no anyconnect line")
@@ -809,4 +812,43 @@ func (s *Store) Rules() ([]RuleInfo, error) {
 		})
 	}
 	return out, nil
+}
+
+// VPNRequirement reports whether the active scenario routes through an
+// AnyConnect line and, if so, whether that line still lacks a server, a
+// username or a password. It lets the window explain the missing step before
+// asking the service to build a data plane that cannot authenticate.
+func (s *Store) VPNRequirement() (usesVPN bool, complete bool) {
+	runtime, err := s.Runtime()
+	if err != nil {
+		return false, true
+	}
+	profile, err := config.ParseRuntimeProfile([]byte(runtime))
+	if err != nil {
+		return false, true
+	}
+	active := profile.ActiveScenario()
+	if active == nil {
+		return false, true
+	}
+	referenced := map[string]bool{}
+	if active.DefaultLineID != "" {
+		referenced[active.DefaultLineID] = true
+	}
+	for _, binding := range active.Bindings {
+		if binding.LineID != "" {
+			referenced[binding.LineID] = true
+		}
+	}
+	for id := range referenced {
+		line := profile.FindLine(id)
+		if line == nil || line.Type != config.LineTypeVPN || !line.Enabled {
+			continue
+		}
+		usesVPN = true
+		if strings.TrimSpace(line.VPNServer) == "" || strings.TrimSpace(line.VPNUsername) == "" || line.VPNPassword == "" {
+			return true, false
+		}
+	}
+	return usesVPN, true
 }
